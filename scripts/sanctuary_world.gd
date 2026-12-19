@@ -1,0 +1,980 @@
+extends Node3D
+
+const TerrainMath = preload("res://scripts/terrain_math.gd")
+const PlayerController = preload("res://scripts/player_controller.gd")
+const HDRI_PATH := "res://assets/hdri/kiara_1_dawn_2k.hdr"
+
+var player: CharacterBody3D
+var lantern_lights: Array[OmniLight3D] = []
+var lantern_base_energies: Array[float] = []
+var time_acc: float = 0.0
+var is_capture_mode: bool = false
+
+func _ready() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--capture":
+			is_capture_mode = true
+
+	_setup_environment_and_sun()
+	_build_terrain()
+	_build_stone_steps()
+	_build_pond_and_waterfall()
+	_place_sanctuary_architecture()
+	_place_stone_lanterns()
+	_place_polyhaven_rocks_and_ferns()
+	_place_trees()
+	_build_wind_grass()
+	_build_clouds_and_particles()
+	_spawn_player()
+
+	if is_capture_mode:
+		call_deferred("_run_capture_sequence")
+
+func _process(delta: float) -> void:
+	time_acc += delta
+	for i in range(lantern_lights.size()):
+		var flick := 1.0 + 0.12 * sin(time_acc * 6.5 + float(i) * 2.1) + 0.06 * sin(time_acc * 14.3 + float(i))
+		lantern_lights[i].light_energy = lantern_base_energies[i] * flick
+
+func _setup_environment_and_sun() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_mat := PanoramaSkyMaterial.new()
+	sky_mat.panorama = load(HDRI_PATH)
+	sky_mat.energy_multiplier = 1.05
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.sky_rotation = Vector3(0.0, deg_to_rad(35.0), 0.0)
+
+	# Rich cinematic golden-hour ambient & tonemapping
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_sky_contribution = 0.72
+	env.ambient_light_energy = 0.85
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_exposure = 1.08
+	env.tonemap_white = 6.0
+
+	# Forward+ SSAO, SSIL, Glow & Volumetric Fog
+	env.ssao_enabled = true
+	env.ssao_radius = 1.4
+	env.ssao_intensity = 1.65
+	env.ssao_power = 1.4
+
+	env.ssil_enabled = false
+	env.ssil_intensity = 0.45
+
+	env.glow_enabled = true
+	env.glow_intensity = 0.42
+	env.glow_strength = 0.85
+	env.glow_bloom = 0.16
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	env.glow_hdr_threshold = 1.05
+
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_light_color = Color(0.84, 0.67, 0.54)
+	env.fog_light_energy = 0.85
+	env.fog_sun_scatter = 0.38
+	env.fog_density = 0.0024
+	env.fog_aerial_perspective = 0.55
+
+	env.volumetric_fog_enabled = true
+	env.volumetric_fog_density = 0.0062
+	env.volumetric_fog_albedo = Color(0.95, 0.83, 0.70)
+	env.volumetric_fog_emission = Color(0.06, 0.04, 0.03)
+	env.volumetric_fog_anisotropy = 0.62
+	env.volumetric_fog_length = 95.0
+
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 1.10
+
+	var we := WorldEnvironment.new()
+	we.name = "WorldEnvironment"
+	we.environment = env
+	add_child(we)
+
+	# Golden-hour sun angling from WSW across the valley for long dramatic shadows
+	var sun := DirectionalLight3D.new()
+	sun.name = "GoldenHourSun"
+	sun.light_color = Color(1.0, 0.80, 0.56)
+	sun.light_energy = 2.95
+	sun.light_indirect_energy = 1.15
+	sun.shadow_enabled = true
+	sun.shadow_bias = 0.04
+	sun.shadow_normal_bias = 1.2
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 130.0
+	sun.directional_shadow_blend_splits = true
+	sun.rotation_degrees = Vector3(-24.0, -58.0, 0.0)
+	add_child(sun)
+
+func _build_terrain() -> void:
+	var grid := 160
+	var size := TerrainMath.WORLD_SIZE
+	var half := TerrainMath.HALF_SIZE
+	var step := size / float(grid)
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var uvs := PackedVector2Array()
+	verts.resize((grid + 1) * (grid + 1))
+	norms.resize((grid + 1) * (grid + 1))
+	cols.resize((grid + 1) * (grid + 1))
+	uvs.resize((grid + 1) * (grid + 1))
+
+	for iz in range(grid + 1):
+		var z := -half + float(iz) * step
+		for ix in range(grid + 1):
+			var x := -half + float(ix) * step
+			var idx := iz * (grid + 1) + ix
+			var y := TerrainMath.get_height(x, z)
+			var n := TerrainMath.get_normal(x, z)
+			var pw := TerrainMath.get_path_weight(x, z)
+			var sw := TerrainMath.get_stone_weight(x, z)
+			var pond_m := TerrainMath.get_pond_mask(x, z)
+			verts[idx] = Vector3(x, y, z)
+			norms[idx] = n
+			cols[idx] = Color(pw, sw, clampf(pond_m * 1.4, 0.0, 1.0), 1.0)
+			uvs[idx] = Vector2(float(ix) / float(grid), float(iz) / float(grid))
+
+	for iz in range(grid):
+		for ix in range(grid):
+			var i0 := iz * (grid + 1) + ix
+			var i1 := i0 + 1
+			var i2 := i0 + (grid + 1)
+			var i3 := i2 + 1
+			for id in [i0, i1, i2, i1, i3, i2]:
+				st.set_normal(norms[id])
+				st.set_color(cols[id])
+				st.set_uv(uvs[id])
+				st.add_vertex(verts[id])
+
+	st.generate_tangents()
+	var mesh := st.commit()
+
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/terrain_pbr.gdshader")
+	for layer in ["grass", "dirt", "stone", "cliff"]:
+		mat.set_shader_parameter(layer + "_albedo", load("res://assets/textures/" + layer + "/albedo.jpg"))
+		mat.set_shader_parameter(layer + "_normal", load("res://assets/textures/" + layer + "/normal.jpg"))
+		mat.set_shader_parameter(layer + "_rough", load("res://assets/textures/" + layer + "/roughness.jpg"))
+		mat.set_shader_parameter(layer + "_ao", load("res://assets/textures/" + layer + "/ao.jpg"))
+
+	var mi := MeshInstance3D.new()
+	mi.name = "TerrainMesh"
+	mi.mesh = mesh
+	mi.material_override = mat
+	add_child(mi)
+
+	var body := StaticBody3D.new()
+	body.name = "TerrainBody"
+	var col := CollisionShape3D.new()
+	col.shape = mesh.create_trimesh_shape()
+	body.add_child(col)
+	add_child(body)
+
+func _make_stone_material() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = load("res://assets/textures/stone/albedo.jpg")
+	m.normal_enabled = true
+	m.normal_texture = load("res://assets/textures/stone/normal.jpg")
+	m.normal_scale = 1.15
+	m.roughness_texture = load("res://assets/textures/stone/roughness.jpg")
+	m.ao_enabled = true
+	m.ao_texture = load("res://assets/textures/stone/ao.jpg")
+	m.albedo_color = Color(0.82, 0.84, 0.80)
+	m.uv1_triplanar = true
+	m.uv1_scale = Vector3(0.45, 0.45, 0.45)
+	return m
+
+func _build_stone_steps() -> void:
+	var steps_root := Node3D.new()
+	steps_root.name = "StoneSteps"
+	add_child(steps_root)
+
+	var stone_mat := _make_stone_material()
+	var step_mesh := BoxMesh.new()
+	step_mesh.size = Vector3(4.2, 0.34, 1.05)
+
+	# Ascending weathered stone steps from Torii approach (z=13) to Pagoda terrace (z=-17)
+	var z := 13.0
+	while z >= -17.0:
+		var cx := TerrainMath.get_path_center_x(z)
+		var y := TerrainMath.get_height(cx, z)
+		var cx_ahead := TerrainMath.get_path_center_x(z - 0.8)
+		var yaw := atan2(cx_ahead - cx, -0.8)
+		var mi := MeshInstance3D.new()
+		mi.mesh = step_mesh
+		mi.material_override = stone_mat
+		mi.position = Vector3(cx, y - 0.11, z)
+		mi.rotation.y = yaw
+		steps_root.add_child(mi)
+		z -= 1.25
+
+func _build_pond_and_waterfall() -> void:
+	# 1. Reflective mountain pond
+	var pond_mesh := PlaneMesh.new()
+	pond_mesh.size = Vector2(36.0, 36.0)
+	pond_mesh.subdivide_width = 48
+	pond_mesh.subdivide_depth = 48
+
+	var pond_mat := ShaderMaterial.new()
+	pond_mat.shader = load("res://shaders/water_pond.gdshader")
+
+	var pond := MeshInstance3D.new()
+	pond.name = "MountainPond"
+	pond.mesh = pond_mesh
+	pond.material_override = pond_mat
+	pond.position = Vector3(TerrainMath.POND_CENTER.x, TerrainMath.WATER_Y, TerrainMath.POND_CENTER.y)
+	add_child(pond)
+
+	# 2. Multi-ribbon curved waterfall cascade from cliff notch (28.5, 15.6, -12.4) down to pond (25.2, 0.7, -9.2)
+	var wf_mat := ShaderMaterial.new()
+	wf_mat.shader = load("res://shaders/waterfall.gdshader")
+
+	var ribbon_specs := [
+		{"offset": Vector3(0.0, 0.0, 0.0), "width": 3.8, "bulge": 1.35},
+		{"offset": Vector3(-1.45, -0.35, 0.55), "width": 1.85, "bulge": 1.05},
+		{"offset": Vector3(1.55, -0.25, -0.45), "width": 1.75, "bulge": 1.15},
+	]
+	var top_xz := Vector2(28.4, -12.6)
+	var bot_xz := Vector2(22.2, -7.2)
+	var top_pt := Vector3(top_xz.x, TerrainMath.get_height(top_xz.x, top_xz.y) + 0.4, top_xz.y)
+	var bot_pt := Vector3(bot_xz.x, TerrainMath.WATER_Y - 0.15, bot_xz.y)
+	var horiz_dir := Vector3(bot_pt.x - top_pt.x, 0.0, bot_pt.z - top_pt.z).normalized()
+	var right_dir := Vector3.UP.cross(horiz_dir).normalized()
+
+	for idx in range(ribbon_specs.size()):
+		var spec = ribbon_specs[idx]
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var segs_y := 28
+		var segs_x := 8
+		var w: float = spec["width"]
+		var bulge: float = spec["bulge"]
+		var off: Vector3 = spec["offset"]
+
+		for iy in range(segs_y):
+			var v0 := float(iy) / float(segs_y)
+			var v1 := float(iy + 1) / float(segs_y)
+			for ix in range(segs_x):
+				var u0 := float(ix) / float(segs_x)
+				var u1 := float(ix + 1) / float(segs_x)
+				var pts := []
+				for uv in [Vector2(u0, v0), Vector2(u1, v0), Vector2(u0, v1), Vector2(u1, v1)]:
+					var t: float = uv.y
+					var p := top_pt.lerp(bot_pt, t) + off
+					var spread: float = 1.0 + t * 0.45
+					p += right_dir * ((uv.x - 0.5) * w * spread)
+					p += horiz_dir * (sin(t * PI) * bulge + 0.45)
+					# Always stay clearly in front of / above the cliff rock surface
+					var terr_y := TerrainMath.get_height(p.x, p.z)
+					var arc_y := lerpf(top_pt.y + off.y, bot_pt.y, pow(t, 1.35))
+					p.y = maxf(arc_y, terr_y + 0.55) if t < 0.92 else bot_pt.y
+					pts.append({"p": p, "uv": uv})
+				for k in [0, 1, 2, 1, 3, 2]:
+					st.set_uv(pts[k]["uv"])
+					st.add_vertex(pts[k]["p"])
+		st.generate_normals()
+		var wf := MeshInstance3D.new()
+		wf.name = "WaterfallRibbon_%d" % idx
+		wf.mesh = st.commit()
+		wf.material_override = wf_mat
+		wf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(wf)
+
+	# 3. Rising waterfall mist particles
+	var mist := GPUParticles3D.new()
+	mist.name = "WaterfallMist"
+	mist.position = Vector3(22.2, 1.35, -7.2)
+	mist.amount = 64
+	mist.lifetime = 3.8
+	mist.preprocess = 2.0
+
+	var pmat := ParticleProcessMaterial.new()
+	pmat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pmat.emission_box_extents = Vector3(2.8, 0.6, 2.2)
+	pmat.direction = Vector3(-0.3, 1.0, 0.3)
+	pmat.spread = 38.0
+	pmat.initial_velocity_min = 0.8
+	pmat.initial_velocity_max = 2.1
+	pmat.gravity = Vector3(-0.2, 0.15, 0.15)
+	pmat.scale_min = 1.8
+	pmat.scale_max = 4.2
+	var grad := Gradient.new()
+	grad.set_color(0, Color(0.95, 0.94, 0.92, 0.0))
+	grad.add_point(0.25, Color(0.95, 0.94, 0.92, 0.24))
+	grad.set_color(grad.get_point_count() - 1, Color(0.95, 0.94, 0.92, 0.0))
+	var gtex := GradientTexture1D.new()
+	gtex.gradient = grad
+	pmat.color_ramp = gtex
+	mist.process_material = pmat
+
+	var qmesh := QuadMesh.new()
+	qmesh.size = Vector2(1.4, 1.4)
+	var mmat := StandardMaterial3D.new()
+	mmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mmat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
+	mmat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mmat.vertex_color_use_as_albedo = true
+	mmat.albedo_texture = _make_soft_circle_texture(64)
+	mmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	qmesh.material = mmat
+	mist.draw_pass_1 = qmesh
+	add_child(mist)
+
+func _make_soft_circle_texture(res: int) -> ImageTexture:
+	var img := Image.create(res, res, false, Image.FORMAT_RGBA8)
+	var c := float(res - 1) * 0.5
+	for y in range(res):
+		for x in range(res):
+			var d := Vector2(float(x) - c, float(y) - c).length() / c
+			var a := clampf(1.0 - d * d, 0.0, 1.0)
+			a = a * a
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a))
+	return ImageTexture.create_from_image(img)
+
+func _place_sanctuary_architecture() -> void:
+	# 1. Weathered Vermilion Torii Gate straddling path at z=6.0
+	var torii_scene: PackedScene = load("res://assets/models/torii_sanctuary.glb")
+	if torii_scene:
+		var torii := torii_scene.instantiate() as Node3D
+		torii.name = "ToriiGate"
+		var tx := TerrainMath.get_path_center_x(6.0)
+		var ty := TerrainMath.get_height(tx, 6.0)
+		var tscale := 4.4
+		torii.scale = Vector3.ONE * tscale
+		# Measured AABB bottom is -0.919; sink 0.10m for rock-solid grounding
+		torii.position = Vector3(tx, ty + 0.919 * tscale - 0.10, 6.0)
+		add_child(torii)
+
+	# 2. Majestic Japanese Pagoda Shrine on Sanctuary Terrace at (0, h, -26.5)
+	var pagoda_scene: PackedScene = load("res://assets/models/pagoda_sanctuary.glb")
+	if pagoda_scene:
+		var pagoda := pagoda_scene.instantiate() as Node3D
+		pagoda.name = "PagodaShrine"
+		var px := 0.0
+		var pz := -26.5
+		var py := TerrainMath.get_height(px, pz)
+		var pscale := 9.8
+		pagoda.scale = Vector3.ONE * pscale
+		# Measured AABB bottom is -0.952; sink 0.25m into stone terrace plinth
+		pagoda.position = Vector3(px, py + 0.952 * pscale - 0.25, pz)
+		add_child(pagoda)
+
+		# Stone plinth base beneath Pagoda so it looks ceremonially grounded
+		var plinth := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(13.5, 1.4, 13.5)
+		plinth.mesh = pm
+		plinth.material_override = _make_stone_material()
+		plinth.position = Vector3(px, py - 0.45, pz)
+		add_child(plinth)
+
+		# Static collision box for pagoda base
+		var pbody := StaticBody3D.new()
+		var pcol := CollisionShape3D.new()
+		var pbox := BoxShape3D.new()
+		pbox.size = Vector3(10.5, 14.0, 10.5)
+		pcol.shape = pbox
+		pcol.position = Vector3(px, py + 6.5, pz)
+		pbody.add_child(pcol)
+		add_child(pbody)
+
+		# Warm interior sanctuary glow
+		var shrine_light := OmniLight3D.new()
+		shrine_light.light_color = Color(1.0, 0.66, 0.30)
+		shrine_light.light_energy = 4.5
+		shrine_light.omni_range = 18.0
+		shrine_light.position = Vector3(px, py + 3.2, pz + 6.2)
+		add_child(shrine_light)
+
+func _place_stone_lanterns() -> void:
+	var stone_mat := _make_stone_material()
+	var glow_mat := StandardMaterial3D.new()
+	glow_mat.albedo_color = Color(1.0, 0.86, 0.58)
+	glow_mat.emission_enabled = true
+	glow_mat.emission = Color(1.0, 0.62, 0.22)
+	glow_mat.emission_energy_multiplier = 3.8
+
+	var lantern_spots := [
+		Vector2(-3.8, 8.8),
+		Vector2(3.8, 8.8),
+		Vector2(-3.4, 1.5),
+		Vector2(3.4, 1.5),
+		Vector2(-3.3, -8.5),
+		Vector2(3.3, -8.5),
+		Vector2(-5.2, -18.0),
+		Vector2(5.2, -18.0),
+		Vector2(9.4, 6.2), # Overlooking the pond
+	]
+
+	var root := Node3D.new()
+	root.name = "StoneLanterns"
+	add_child(root)
+
+	for i in range(lantern_spots.size()):
+		var p2: Vector2 = lantern_spots[i]
+		var cx := TerrainMath.get_path_center_x(p2.y) if i < 8 else 0.0
+		var x := cx + p2.x if i < 8 else p2.x
+		var z := p2.y
+		var y := TerrainMath.get_height(x, z)
+
+		var lnode := Node3D.new()
+		lnode.position = Vector3(x, y - 0.08, z)
+		root.add_child(lnode)
+
+		# Base pedestal
+		var base := MeshInstance3D.new()
+		var bm := CylinderMesh.new()
+		bm.top_radius = 0.34
+		bm.bottom_radius = 0.44
+		bm.height = 0.30
+		bm.radial_segments = 6
+		base.mesh = bm
+		base.material_override = stone_mat
+		base.position.y = 0.15
+		lnode.add_child(base)
+
+		# Pillar
+		var pillar := MeshInstance3D.new()
+		var pm := CylinderMesh.new()
+		pm.top_radius = 0.16
+		pm.bottom_radius = 0.20
+		pm.height = 1.15
+		pm.radial_segments = 8
+		pillar.mesh = pm
+		pillar.material_override = stone_mat
+		pillar.position.y = 0.85
+		lnode.add_child(pillar)
+
+		# Mid platform
+		var mid := MeshInstance3D.new()
+		var mm := CylinderMesh.new()
+		mm.top_radius = 0.36
+		mm.bottom_radius = 0.24
+		mm.height = 0.16
+		mm.radial_segments = 6
+		mid.mesh = mm
+		mid.material_override = stone_mat
+		mid.position.y = 1.50
+		lnode.add_child(mid)
+
+		# Glowing firebox core
+		var core := MeshInstance3D.new()
+		var cm := BoxMesh.new()
+		cm.size = Vector3(0.32, 0.36, 0.32)
+		core.mesh = cm
+		core.material_override = glow_mat
+		core.position.y = 1.76
+		lnode.add_child(core)
+
+		# Curved pagoda roof cap
+		var cap := MeshInstance3D.new()
+		var capm := CylinderMesh.new()
+		capm.top_radius = 0.08
+		capm.bottom_radius = 0.56
+		capm.height = 0.32
+		capm.radial_segments = 6
+		cap.mesh = capm
+		cap.material_override = stone_mat
+		cap.position.y = 2.08
+		lnode.add_child(cap)
+
+		# Warm flickering point light
+		var light := OmniLight3D.new()
+		light.light_color = Color(1.0, 0.65, 0.28)
+		light.light_energy = 2.1
+		light.omni_range = 10.5
+		light.omni_attenuation = 1.35
+		light.position.y = 1.78
+		lnode.add_child(light)
+		lantern_lights.append(light)
+		lantern_base_energies.append(2.1)
+
+func _extract_centered_meshes(scene_path: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var ps: PackedScene = load(scene_path)
+	if ps == null:
+		return out
+	var inst := ps.instantiate()
+	var list: Array[MeshInstance3D] = []
+	_collect_mesh_instances(inst, list)
+	for mi in list:
+		var aabb := mi.get_aabb()
+		var center_xz := Vector3(aabb.position.x + aabb.size.x * 0.5, aabb.position.y, aabb.position.z + aabb.size.z * 0.5)
+		out.append({"mesh": mi.mesh, "offset": -center_xz, "size": aabb.size})
+	inst.free()
+	return out
+
+func _collect_mesh_instances(n: Node, out: Array[MeshInstance3D]) -> void:
+	if n is MeshInstance3D and n.mesh != null:
+		out.append(n)
+	for c in n.get_children():
+		_collect_mesh_instances(c, out)
+
+func _place_polyhaven_rocks_and_ferns() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261219
+
+	var rocks := _extract_centered_meshes("res://assets/models/rock_moss_set_02/rock_moss_set_02_1k.gltf")
+	var boulders := _extract_centered_meshes("res://assets/models/boulder_01/boulder_01_1k.gltf")
+	var ferns := _extract_centered_meshes("res://assets/models/fern_02/fern_02_1k.gltf")
+
+	var rock_root := Node3D.new()
+	rock_root.name = "MossyRocks"
+	add_child(rock_root)
+
+	# Hero boulders framing the waterfall cliff & pond shoreline
+	var hero_boulders := [
+		Vector4(20.2, -9.8, 2.5, 0.4),
+		Vector4(25.8, -5.2, 2.3, 1.5),
+		Vector4(29.6, -8.8, 2.8, 2.1),
+		Vector4(24.2, -14.2, 2.6, 0.9),
+		Vector4(15.2, -9.8, 2.2, 1.1),
+		Vector4(12.8, -2.5, 1.9, 0.2),
+		Vector4(16.4, 5.2, 2.3, 2.4),
+		Vector4(24.5, 5.8, 2.5, 1.8),
+		Vector4(29.5, 1.5, 2.7, 0.7),
+		Vector4(18.5, -4.5, 1.5, 1.2),
+		Vector4(-8.5, 12.5, 2.2, 1.3),
+		Vector4(-11.0, -4.0, 2.6, 2.9),
+		Vector4(9.5, -14.5, 2.4, 0.5),
+		Vector4(-12.5, -22.0, 2.8, 1.9),
+		Vector4(13.0, -24.0, 2.5, 2.2),
+	]
+
+	if boulders.size() > 0:
+		var binfo = boulders[0]
+		for hb in hero_boulders:
+			var x: float = hb.x
+			var z: float = hb.y
+			var sc: float = hb.z
+			var y := TerrainMath.get_height(x, z)
+			var mi := MeshInstance3D.new()
+			mi.mesh = binfo["mesh"]
+			mi.scale = Vector3(sc, sc * rng.randf_range(0.85, 1.25), sc)
+			mi.rotation.y = hb.w
+			mi.position = Vector3(x, y - 0.35 * sc, z) + (binfo["offset"] as Vector3) * sc
+			rock_root.add_child(mi)
+
+	# Scatter ~95 mossy rocks around pond, path edges, cliffs, and meadows
+	if rocks.size() > 0:
+		for i in range(95):
+			var x := rng.randf_range(-48.0, 48.0)
+			var z := rng.randf_range(-44.0, 42.0)
+			if TerrainMath.get_path_weight(x, z) > 0.35:
+				continue
+			var y := TerrainMath.get_height(x, z)
+			if y < TerrainMath.WATER_Y - 0.2:
+				continue
+			var rinfo = rocks[i % rocks.size()]
+			var sc := rng.randf_range(0.95, 2.45)
+			var mi := MeshInstance3D.new()
+			mi.mesh = rinfo["mesh"]
+			mi.scale = Vector3.ONE * sc
+			mi.rotation = Vector3(rng.randf_range(-0.12, 0.12), rng.randf_range(0.0, TAU), rng.randf_range(-0.12, 0.12))
+			mi.position = Vector3(x, y - 0.18 * sc, z) + (rinfo["offset"] as Vector3) * sc
+			rock_root.add_child(mi)
+
+	# MultiMesh lush Poly Haven ferns (~480 instances across shores, rocks, and forest edges)
+	if ferns.size() > 0:
+		var per_type := 120
+		for fi in range(ferns.size()):
+			var finfo = ferns[fi]
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.mesh = finfo["mesh"]
+			var xforms: Array[Transform3D] = []
+			var attempts := 0
+			while xforms.size() < per_type and attempts < per_type * 8:
+				attempts += 1
+				var x: float
+				var z: float
+				# Bias 40% of ferns around the pond & waterfall shore for lushness
+				if rng.randf() < 0.42:
+					var ang := rng.randf_range(0.0, TAU)
+					var rad := rng.randf_range(9.5, 19.5)
+					x = TerrainMath.POND_CENTER.x + cos(ang) * rad
+					z = TerrainMath.POND_CENTER.y + sin(ang) * rad
+				else:
+					x = rng.randf_range(-42.0, 42.0)
+					z = rng.randf_range(-38.0, 38.0)
+				if TerrainMath.get_path_weight(x, z) > 0.25:
+					continue
+				var y := TerrainMath.get_height(x, z)
+				if y < TerrainMath.WATER_Y + 0.08:
+					continue
+				var n := TerrainMath.get_normal(x, z)
+				if n.y < 0.72:
+					continue
+				var sc := rng.randf_range(1.15, 2.15)
+				var b := Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * sc)
+				var off: Vector3 = finfo["offset"]
+				var pos := Vector3(x, y - 0.04, z) + b * off
+				xforms.append(Transform3D(b, pos))
+			mm.instance_count = xforms.size()
+			for idx in range(xforms.size()):
+				mm.set_instance_transform(idx, xforms[idx])
+			var mmi := MultiMeshInstance3D.new()
+			mmi.name = "FernCluster_%d" % fi
+			mmi.multimesh = mm
+			add_child(mmi)
+
+func _make_autumn_maple_mesh(base_mesh: Mesh, tint: Color) -> Mesh:
+	var dup := base_mesh.duplicate() as Mesh
+	for si in range(dup.get_surface_count()):
+		var mat := dup.surface_get_material(si)
+		if mat is StandardMaterial3D:
+			var sm := mat.duplicate() as StandardMaterial3D
+			var mname := sm.resource_name.to_lower()
+			# Leaf/foliage surfaces use alpha scissor/transparency or leaf naming
+			if "leaves" in mname or "leaf" in mname or sm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+				sm.albedo_color = tint
+				sm.backlight_enabled = true
+				sm.backlight = Color(0.45, 0.14, 0.06)
+			dup.surface_set_material(si, sm)
+	return dup
+
+func _place_trees() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 424242
+	var tree_root := Node3D.new()
+	tree_root.name = "ForestTrees"
+	add_child(tree_root)
+
+	var firs := _extract_centered_meshes("res://assets/models/fir_tree_01/fir_tree_01_1k.gltf")
+	var small_trees := _extract_centered_meshes("res://assets/models/tree_small_02/tree_small_02_1k.gltf")
+	var sakura_scene: PackedScene = load("res://assets/models/sakura_tree.glb")
+
+	# 1. Hero Sakura trees flanking the Torii gate, Pagoda courtyard, and pond overlook
+	var sakura_spots := [
+		Vector4(-8.2, 5.2, 4.4, 0.4),
+		Vector4(8.4, 4.0, 4.1, 2.3),
+		Vector4(-10.5, -21.5, 4.8, 1.2),
+		Vector4(10.8, -22.5, 4.6, 3.8),
+		Vector4(11.8, -8.8, 4.2, 5.1),
+		Vector4(-9.2, 22.0, 4.0, 2.9),
+	]
+	if sakura_scene:
+		for sp in sakura_spots:
+			var inst := sakura_scene.instantiate() as Node3D
+			var x: float = sp.x
+			var z: float = sp.y
+			var sc: float = sp.z
+			var y := TerrainMath.get_height(x, z)
+			inst.scale = Vector3.ONE * sc
+			inst.rotation.y = sp.w
+			inst.position = Vector3(x, y + 0.930 * sc - 0.35, z)
+			tree_root.add_child(inst)
+
+	# 2. Ghost-of-Tsushima Crimson & Amber Japanese Maple trees (from real PBR tree_small_02!)
+	if small_trees.size() > 0:
+		var st_info = small_trees[0]
+		var crimson_mesh := _make_autumn_maple_mesh(st_info["mesh"], Color(0.95, 0.22, 0.14))
+		var amber_mesh := _make_autumn_maple_mesh(st_info["mesh"], Color(0.98, 0.46, 0.16))
+		var deep_green_mesh: Mesh = st_info["mesh"]
+
+		var maple_spots := [
+			# Flanking the winding path & Torii
+			Vector4(-7.5, 16.5, 1.55, 0),
+			Vector4(7.2, 18.0, 1.45, 1),
+			Vector4(-9.8, -2.5, 1.65, 0),
+			Vector4(8.5, -6.5, 1.50, 1),
+			Vector4(-8.2, -13.5, 1.60, 0),
+			Vector4(8.8, -14.8, 1.55, 0),
+			# Leaning gracefully near the pond & waterfall
+			Vector4(13.5, 1.2, 1.50, 0),
+			Vector4(18.5, -13.8, 1.65, 1),
+			Vector4(30.2, -4.8, 1.55, 0),
+			Vector4(22.5, 8.8, 1.45, 1),
+			# Behind & around Pagoda
+			Vector4(-14.5, -28.0, 1.80, 0),
+			Vector4(14.5, -28.5, 1.75, 1),
+			Vector4(-16.0, 8.0, 1.55, 2),
+			Vector4(-18.5, -10.0, 1.65, 0),
+			Vector4(16.5, 16.0, 1.50, 2),
+			Vector4(-14.0, 28.0, 1.55, 1),
+			Vector4(11.0, 29.0, 1.48, 0),
+			Vector4(-22.0, -22.0, 1.70, 2),
+			Vector4(21.0, -24.0, 1.70, 0),
+			Vector4(35.0, -9.0, 1.65, 1),
+		]
+		for ms in maple_spots:
+			var x: float = ms.x
+			var z: float = ms.y
+			var sc: float = ms.z
+			var kind := int(ms.w)
+			var y := TerrainMath.get_height(x, z)
+			var mi := MeshInstance3D.new()
+			mi.mesh = crimson_mesh if kind == 0 else (amber_mesh if kind == 1 else deep_green_mesh)
+			mi.scale = Vector3.ONE * sc
+			mi.rotation.y = rng.randf_range(0.0, TAU)
+			mi.position = Vector3(x, y - 0.12, z) + (st_info["offset"] as Vector3) * sc
+			tree_root.add_child(mi)
+
+	# 3. Majestic Mountain Cedar / Fir Trees (Poly Haven fir_tree_01) framing ridges & sanctuary backdrop
+	if firs.size() > 0:
+		var fir_spots: Array[Vector2] = [
+			# Backdrop behind the Pagoda shrine
+			Vector2(-20.0, -35.0), Vector2(-11.0, -39.0), Vector2(-2.0, -42.0),
+			Vector2(8.0, -40.0), Vector2(18.0, -36.0), Vector2(26.0, -32.0),
+			Vector2(-28.0, -30.0), Vector2(-24.0, -18.0), Vector2(-30.0, -8.0),
+			Vector2(-26.0, 4.0), Vector2(-24.0, 16.0), Vector2(-22.0, 28.0),
+			Vector2(-36.0, -24.0), Vector2(-38.0, -4.0), Vector2(-35.0, 14.0),
+			# Eastern ridges & waterfall cliff crown
+			Vector2(36.0, -22.0), Vector2(40.0, -14.0), Vector2(38.0, -4.0),
+			Vector2(36.0, 8.0), Vector2(32.0, 18.0), Vector2(24.0, 24.0),
+			Vector2(44.0, -26.0), Vector2(46.0, -6.0), Vector2(42.0, 14.0),
+			# High distant north amphitheater
+			Vector2(-32.0, -44.0), Vector2(-18.0, -48.0), Vector2(0.0, -52.0),
+			Vector2(16.0, -49.0), Vector2(32.0, -44.0), Vector2(-46.0, -36.0),
+			Vector2(-48.0, -16.0), Vector2(-46.0, 8.0), Vector2(48.0, -18.0),
+		]
+		for i in range(fir_spots.size()):
+			var p2: Vector2 = fir_spots[i]
+			var finfo = firs[i % firs.size()]
+			var sc := rng.randf_range(0.85, 1.32)
+			var y := TerrainMath.get_height(p2.x, p2.y)
+			var mi := MeshInstance3D.new()
+			mi.mesh = finfo["mesh"]
+			mi.scale = Vector3.ONE * sc
+			mi.rotation.y = rng.randf_range(0.0, TAU)
+			mi.position = Vector3(p2.x, y - 0.35, p2.y) + (finfo["offset"] as Vector3) * sc
+			tree_root.add_child(mi)
+
+func _build_grass_tuft_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var blades := [
+		{"ang": 0.0, "off": Vector2(0.0, 0.0), "h": 0.76, "w": 0.026, "lean": 0.22},
+		{"ang": 0.9, "off": Vector2(0.08, 0.04), "h": 0.62, "w": 0.024, "lean": 0.25},
+		{"ang": 1.8, "off": Vector2(-0.07, 0.08), "h": 0.70, "w": 0.025, "lean": 0.20},
+		{"ang": 2.7, "off": Vector2(-0.09, -0.04), "h": 0.54, "w": 0.022, "lean": 0.18},
+		{"ang": 3.6, "off": Vector2(-0.03, -0.09), "h": 0.66, "w": 0.024, "lean": 0.24},
+		{"ang": 4.6, "off": Vector2(0.09, -0.07), "h": 0.58, "w": 0.023, "lean": 0.19},
+		{"ang": 5.5, "off": Vector2(0.04, 0.09), "h": 0.48, "w": 0.021, "lean": 0.16},
+	]
+	for b in blades:
+		var ang: float = b["ang"]
+		var off: Vector2 = b["off"]
+		var h: float = b["h"]
+		var w: float = b["w"]
+		var lean: float = b["lean"]
+		var dir := Vector3(cos(ang), 0.0, sin(ang))
+		var side := Vector3(-sin(ang), 0.0, cos(ang))
+		var base := Vector3(off.x, 0.0, off.y)
+
+		var p0L := base - side * w
+		var p0R := base + side * w
+		var p1L := base + Vector3(0.0, h * 0.52, 0.0) + dir * (lean * 0.35) - side * (w * 0.62)
+		var p1R := base + Vector3(0.0, h * 0.52, 0.0) + dir * (lean * 0.35) + side * (w * 0.62)
+		var pTip := base + Vector3(0.0, h, 0.0) + dir * lean
+
+		var n := Vector3(0.0, 1.0, 0.0)
+		var tris := [
+			[p0L, 0.0], [p0R, 0.0], [p1L, 0.52],
+			[p0R, 0.0], [p1R, 0.52], [p1L, 0.52],
+			[p1L, 0.52], [p1R, 0.52], [pTip, 1.0],
+		]
+		for v in tris:
+			st.set_normal(n)
+			st.set_color(Color(v[1], 0.0, 0.0, 1.0))
+			st.add_vertex(v[0])
+	return st.commit()
+
+func _build_wind_grass() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9001
+	var tuft := _build_grass_tuft_mesh()
+	var gmat := ShaderMaterial.new()
+	gmat.shader = load("res://shaders/grass_wind.gdshader")
+
+	var target_count := 34000
+	var xforms: Array[Transform3D] = []
+
+	var attempts := 0
+	while xforms.size() < target_count and attempts < target_count * 4:
+		attempts += 1
+		var x := rng.randf_range(-46.0, 44.0)
+		var z := rng.randf_range(-38.0, 44.0)
+		var pw := TerrainMath.get_path_weight(x, z)
+		if pw > 0.32:
+			continue
+		var y := TerrainMath.get_height(x, z)
+		if y < TerrainMath.WATER_Y + 0.14:
+			continue
+		var n := TerrainMath.get_normal(x, z)
+		if n.y < 0.78:
+			continue
+		# Taper height slightly near path edges for natural transition
+		var edge_scale := clampf(1.0 - pw * 1.4, 0.55, 1.0)
+		var sy := rng.randf_range(0.75, 1.55) * edge_scale
+		var sxz := rng.randf_range(0.85, 1.35)
+		var b := Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3(sxz, sy, sxz))
+		xforms.append(Transform3D(b, Vector3(x, y - 0.03, z)))
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = tuft
+	mm.instance_count = xforms.size()
+	for i in range(xforms.size()):
+		mm.set_instance_transform(i, xforms[i])
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "WindSweptGrass"
+	mmi.multimesh = mm
+	mmi.material_override = gmat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
+
+func _build_clouds_and_particles() -> void:
+	# 1. Drifting valley & mountain clouds
+	var cmat := ShaderMaterial.new()
+	cmat.shader = load("res://shaders/cloud_layer.gdshader")
+	var cloud_specs := [
+		{"pos": Vector3(-14.0, 29.0, -58.0), "size": Vector2(115.0, 58.0), "rot": 0.0},
+		{"pos": Vector3(30.0, 33.0, -52.0), "size": Vector2(98.0, 52.0), "rot": 0.35},
+		{"pos": Vector3(-38.0, 26.0, -24.0), "size": Vector2(88.0, 46.0), "rot": -0.25},
+		{"pos": Vector3(6.0, 38.0, -32.0), "size": Vector2(128.0, 68.0), "rot": 0.18},
+	]
+	for i in range(cloud_specs.size()):
+		var cs = cloud_specs[i]
+		var pm := PlaneMesh.new()
+		pm.size = cs["size"]
+		var mi := MeshInstance3D.new()
+		mi.name = "ValleyCloud_%d" % i
+		mi.mesh = pm
+		mi.material_override = cmat
+		mi.position = cs["pos"]
+		mi.rotation.y = cs["rot"]
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+
+	# 2. Drifting crimson maple leaves & sakura petals catching the golden breeze
+	var leaves := GPUParticles3D.new()
+	leaves.name = "DriftingMapleLeaves"
+	leaves.position = Vector3(2.0, 12.0, -4.0)
+	leaves.amount = 240
+	leaves.lifetime = 9.0
+	leaves.preprocess = 5.0
+	leaves.visibility_aabb = AABB(Vector3(-55, -20, -55), Vector3(110, 40, 110))
+
+	var lpm := ParticleProcessMaterial.new()
+	lpm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	lpm.emission_box_extents = Vector3(38.0, 10.0, 38.0)
+	lpm.direction = Vector3(0.85, -0.35, 0.45)
+	lpm.spread = 28.0
+	lpm.initial_velocity_min = 1.6
+	lpm.initial_velocity_max = 3.4
+	lpm.gravity = Vector3(0.35, -0.65, 0.18)
+	lpm.angular_velocity_min = -180.0
+	lpm.angular_velocity_max = 180.0
+	lpm.scale_min = 0.08
+	lpm.scale_max = 0.17
+	var lgrad := Gradient.new()
+	lgrad.set_color(0, Color(0.92, 0.22, 0.15, 0.95))
+	lgrad.add_point(0.5, Color(0.96, 0.42, 0.20, 0.95))
+	lgrad.set_color(lgrad.get_point_count() - 1, Color(0.98, 0.72, 0.76, 0.85))
+	var lgtex := GradientTexture1D.new()
+	lgtex.gradient = lgrad
+	lpm.color_initial_ramp = lgtex
+	leaves.process_material = lpm
+
+	var lquad := QuadMesh.new()
+	lquad.size = Vector2(0.18, 0.12)
+	var lmat := StandardMaterial3D.new()
+	lmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	lmat.vertex_color_use_as_albedo = true
+	lmat.roughness = 0.65
+	lmat.backlight_enabled = true
+	lmat.backlight = Color(0.7, 0.25, 0.15)
+	lquad.material = lmat
+	leaves.draw_pass_1 = lquad
+	add_child(leaves)
+
+func _spawn_player() -> void:
+	player = PlayerController.new()
+	player.name = "Player"
+	var px := TerrainMath.get_path_center_x(26.0)
+	var py := TerrainMath.get_height(px, 26.0)
+	player.position = Vector3(px, py + 0.05, 26.0)
+	add_child(player)
+	player.camera.current = true
+
+func _run_capture_sequence() -> void:
+	var capture_cam := Camera3D.new()
+	capture_cam.name = "CaptureCamera"
+	capture_cam.fov = 52.0
+	capture_cam.near = 0.1
+	capture_cam.far = 420.0
+	add_child(capture_cam)
+
+	# Let Forward+ GI/SSAO/VolumetricFog/Particles settle
+	print("WARMUP START");
+	for _i in range(3):
+		await get_tree().process_frame
+
+	var shots := [
+		{
+			"file": "captures/01_wide_sanctuary.png",
+			"use_player_cam": false,
+			"hud": false,
+			"pos": Vector3(-16.5, 11.8, 33.5),
+			"look": Vector3(4.5, 8.8, -14.0),
+			"fov": 52.0,
+		},
+		{
+			"file": "captures/02_third_person_walk.png",
+			"use_player_cam": true,
+			"hud": true,
+		},
+		{
+			"file": "captures/03_torii_temple.png",
+			"use_player_cam": false,
+			"hud": false,
+			"pos": Vector3(-2.6, TerrainMath.get_height(-2.6, 17.5) + 2.1, 17.5),
+			"look": Vector3(0.0, 10.5, -18.0),
+			"fov": 48.0,
+		},
+		{
+			"file": "captures/04_waterfall_pond.png",
+			"use_player_cam": false,
+			"hud": false,
+			"pos": Vector3(12.2, TerrainMath.get_height(12.2, 5.8) + 2.2, 5.8),
+			"look": Vector3(24.8, 6.8, -10.2),
+			"fov": 54.0,
+		},
+	]
+
+	for s in shots:
+		player.set_hud_visible(s["hud"])
+		if s["use_player_cam"]:
+			# Place player striding nicely along the approach path toward Torii
+			var px := TerrainMath.get_path_center_x(20.5)
+			var py := TerrainMath.get_height(px, 20.5)
+			player.position = Vector3(px, py + 0.02, 20.5)
+			player.cam_yaw = -0.06
+			player.cam_pitch = -0.14
+			player._apply_camera_rotation()
+			player.camera.current = true
+		else:
+			capture_cam.fov = s["fov"]
+			capture_cam.position = s["pos"]
+			capture_cam.look_at(s["look"], Vector3.UP)
+			capture_cam.current = true
+
+		for _f in range(2):
+			await get_tree().process_frame
+
+		var img := get_viewport().get_texture().get_image()
+		var err := img.save_png("res://" + s["file"])
+		print("CAPTURED: ", s["file"], " err=", err, " size=", img.get_width(), "x", img.get_height())
+
+	get_tree().quit()
