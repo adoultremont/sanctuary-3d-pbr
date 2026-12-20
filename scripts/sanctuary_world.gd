@@ -9,11 +9,14 @@ var lantern_lights: Array[OmniLight3D] = []
 var lantern_base_energies: Array[float] = []
 var time_acc: float = 0.0
 var is_capture_mode: bool = false
+var is_hero_capture_mode: bool = false
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--capture":
 			is_capture_mode = true
+		elif arg == "--capture-hero":
+			is_hero_capture_mode = true
 
 	_setup_environment_and_sun()
 	_build_terrain()
@@ -29,6 +32,8 @@ func _ready() -> void:
 
 	if is_capture_mode:
 		call_deferred("_run_capture_sequence")
+	elif is_hero_capture_mode:
+		call_deferred("_run_hero_capture_sequence")
 
 func _process(delta: float) -> void:
 	time_acc += delta
@@ -976,5 +981,84 @@ func _run_capture_sequence() -> void:
 		var img := get_viewport().get_texture().get_image()
 		var err := img.save_png("res://" + s["file"])
 		print("CAPTURED: ", s["file"], " err=", err, " size=", img.get_width(), "x", img.get_height())
+
+	get_tree().quit()
+
+
+func _run_hero_capture_sequence() -> void:
+	var capture_cam := Camera3D.new()
+	capture_cam.name = "HeroCaptureCamera"
+	capture_cam.fov = 40.0
+	capture_cam.near = 0.08
+	capture_cam.far = 420.0
+	add_child(capture_cam)
+
+	print("HERO CAPTURE WARMUP START")
+	for _i in range(4):
+		await get_tree().process_frame
+
+	# Shot 1: Close-up 3/4 front portrait of hero in golden-hour sanctuary light
+	var p1x := TerrainMath.get_path_center_x(19.5)
+	var p1y := TerrainMath.get_height(p1x, 19.5)
+	player.set_hud_visible(false)
+	player.position = Vector3(p1x, p1y, 19.5)
+	# Face roughly toward camera (+Z / slightly +X) so sun catches 3/4 face & haori
+	player.set_pose_for_capture("Idle", 0.35, PI - 0.32)
+	capture_cam.fov = 34.0
+	capture_cam.position = Vector3(p1x + 0.65, p1y + 1.48, 19.5 + 2.05)
+	capture_cam.look_at(Vector3(p1x, p1y + 1.28, 19.5), Vector3.UP)
+	capture_cam.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img1 := get_viewport().get_texture().get_image()
+	print("HERO SHOT 1 err=", img1.save_png("res://captures/hero/01_hero_closeup_front.png"), " size=", img1.get_width(), "x", img1.get_height())
+
+	# Shot 2: 3rd-person view of hero standing grounded on stone path near Torii gate
+	var p2x := TerrainMath.get_path_center_x(20.5)
+	var p2y := TerrainMath.get_height(p2x, 20.5)
+	player.set_hud_visible(true)
+	player.position = Vector3(p2x, p2y, 20.5)
+	player.set_pose_for_capture("Idle", 0.6, 0.08)
+	player.cam_yaw = -0.05
+	player.cam_pitch = -0.14
+	player._apply_camera_rotation()
+	player.camera.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img2 := get_viewport().get_texture().get_image()
+	print("HERO SHOT 2 err=", img2.save_png("res://captures/hero/02_hero_torii_idle.png"), " size=", img2.get_width(), "x", img2.get_height())
+
+	# Shot 3: Hero mid-run/stride along open approach path with grass, sakura/maples, and golden sky behind
+	var p3x := TerrainMath.get_path_center_x(23.5)
+	var p3z := 23.5
+	var p3y := TerrainMath.get_height(p3x, p3z)
+	player.set_hud_visible(false)
+	player.position = Vector3(p3x, p3y, p3z)
+	player.set_pose_for_capture("Run", 0.24, -0.35)
+	capture_cam.fov = 44.0
+	capture_cam.position = Vector3(p3x + 2.95, p3y + 1.05, p3z + 1.85)
+	capture_cam.look_at(Vector3(p3x - 0.6, p3y + 1.18, p3z - 1.2), Vector3.UP)
+	capture_cam.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img3 := get_viewport().get_texture().get_image()
+	print("HERO SHOT 3 err=", img3.save_png("res://captures/hero/03_hero_running.png"), " size=", img3.get_width(), "x", img3.get_height())
+
+	# Shot 4: Hero in dynamic Attack pose on open grassy bank overlooking reflective pond & waterfall
+	var p4x := 9.8
+	var p4z := 3.2
+	var p4y := TerrainMath.get_height(p4x, p4z)
+	player.set_hud_visible(false)
+	player.position = Vector3(p4x, p4y, p4z)
+	player.set_pose_for_capture("Attack", 0.35, -1.05)
+	capture_cam.fov = 52.0
+	var c4y := TerrainMath.get_height(7.2, 5.8) + 2.15
+	capture_cam.position = Vector3(7.2, c4y, 5.8)
+	capture_cam.look_at(Vector3(22.5, p4y + 1.2, -8.2), Vector3.UP)
+	capture_cam.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img4 := get_viewport().get_texture().get_image()
+	print("HERO SHOT 4 err=", img4.save_png("res://captures/hero/04_hero_action_pond.png"), " size=", img4.get_width(), "x", img4.get_height())
 
 	get_tree().quit()
