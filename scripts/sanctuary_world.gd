@@ -12,6 +12,8 @@ var is_capture_mode: bool = false
 var is_hero_capture_mode: bool = false
 var is_naruto_capture_mode: bool = false
 var is_naruto_shot4_only: bool = false
+var is_batch1_capture_mode: bool = false
+var capture_char_id: String = ""
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -23,6 +25,10 @@ func _ready() -> void:
 			is_naruto_capture_mode = true
 		elif arg == "--capture-naruto-shot4":
 			is_naruto_shot4_only = true
+		elif arg == "--capture-batch1":
+			is_batch1_capture_mode = true
+		elif arg.begins_with("--capture-char="):
+			capture_char_id = arg.substr("--capture-char=".length())
 
 	_setup_environment_and_sun()
 	_build_terrain()
@@ -44,6 +50,10 @@ func _ready() -> void:
 		call_deferred("_run_hero_capture_sequence", "naruto", "res://captures/naruto", "naruto", false)
 	elif is_naruto_shot4_only:
 		call_deferred("_run_hero_capture_sequence", "naruto", "res://captures/naruto", "naruto", true)
+	elif is_batch1_capture_mode:
+		call_deferred("_run_roster_capture_sequence", ["luffy", "sasuke", "meliodas", "shanks"])
+	elif capture_char_id != "":
+		call_deferred("_run_roster_capture_sequence", [capture_char_id])
 
 func _process(delta: float) -> void:
 	time_acc += delta
@@ -1092,5 +1102,54 @@ func _run_hero_capture_sequence(hero_id: String = "ronin", out_dir: String = "re
 		await get_tree().process_frame
 	var img4 := get_viewport().get_texture().get_image()
 	print("HERO SHOT 4 err=", img4.save_png(out_dir + "/04_" + prefix + "_action_pond.png"), " size=", img4.get_width(), "x", img4.get_height())
+
+	get_tree().quit()
+
+func _run_roster_capture_sequence(hero_ids: Array) -> void:
+	var capture_cam := Camera3D.new()
+	capture_cam.name = "RosterCaptureCamera"
+	capture_cam.near = 0.08
+	capture_cam.far = 420.0
+	add_child(capture_cam)
+
+	print("ROSTER CAPTURE WARMUP START")
+	for _i in range(4):
+		await get_tree().process_frame
+
+	for hero_id in hero_ids:
+		player.switch_hero(hero_id)
+		var out_dir: String = "res://captures/" + hero_id
+		var h: float = (player as PlayerController).get_hero_height(hero_id)
+
+		# Shot 1: Close-up 3/4 front portrait, framed relative to each hero's measured height
+		var p1x := TerrainMath.get_path_center_x(19.5)
+		var p1y := TerrainMath.get_height(p1x, 19.5)
+		player.set_hud_visible(false)
+		player.position = Vector3(p1x, p1y, 19.5)
+		player.set_pose_for_capture("Idle", 0.35, PI - 0.32)
+		capture_cam.fov = 34.0
+		capture_cam.position = Vector3(p1x + 0.65, p1y + h * 0.845, 19.5 + 2.05)
+		capture_cam.look_at(Vector3(p1x, p1y + h * 0.73, 19.5), Vector3.UP)
+		capture_cam.current = true
+		for _f in range(3):
+			await get_tree().process_frame
+		var img1 := get_viewport().get_texture().get_image()
+		print("ROSTER SHOT 1 (", hero_id, ") err=", img1.save_png(out_dir + "/01_" + hero_id + "_closeup_front.png"), " height=", h)
+
+		# Shot 2: 3rd-person full-body view near Torii gate using player's own camera rig
+		# (pivot height auto-adjusts per hero stature via switch_hero -> _update_camera_pivot_for_hero)
+		var p2x := TerrainMath.get_path_center_x(20.5)
+		var p2y := TerrainMath.get_height(p2x, 20.5)
+		player.set_hud_visible(true)
+		player.position = Vector3(p2x, p2y, 20.5)
+		player.set_pose_for_capture("Idle", 0.6, 0.08)
+		player.cam_yaw = -0.05
+		player.cam_pitch = -0.14
+		player._apply_camera_rotation()
+		player.camera.current = true
+		for _f in range(3):
+			await get_tree().process_frame
+		var img2 := get_viewport().get_texture().get_image()
+		print("ROSTER SHOT 2 (", hero_id, ") err=", img2.save_png(out_dir + "/02_" + hero_id + "_torii_idle.png"))
 
 	get_tree().quit()
