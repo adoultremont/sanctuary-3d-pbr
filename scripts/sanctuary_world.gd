@@ -15,6 +15,7 @@ var is_naruto_shot4_only: bool = false
 var is_batch1_capture_mode: bool = false
 var is_batch2_capture_mode: bool = false
 var is_batch3_capture_mode: bool = false
+var is_showcase_capture_mode: bool = false
 var capture_char_id: String = ""
 
 func _ready() -> void:
@@ -33,6 +34,8 @@ func _ready() -> void:
 			is_batch2_capture_mode = true
 		elif arg == "--capture-batch3":
 			is_batch3_capture_mode = true
+		elif arg == "--capture-showcase":
+			is_showcase_capture_mode = true
 		elif arg.begins_with("--capture-char="):
 			capture_char_id = arg.substr("--capture-char=".length())
 
@@ -62,6 +65,8 @@ func _ready() -> void:
 		call_deferred("_run_batch2_fast_capture", ["natsu", "kaito", "erza", "diane"])
 	elif is_batch3_capture_mode:
 		call_deferred("_run_batch2_fast_capture", ["shinra", "acnologia", "itachi", "escanor"])
+	elif is_showcase_capture_mode:
+		call_deferred("_run_showcase_capture")
 	elif capture_char_id != "":
 		call_deferred("_run_roster_capture_sequence", [capture_char_id])
 
@@ -1199,5 +1204,127 @@ func _run_batch2_fast_capture(hero_ids: Array) -> void:
 		var img := get_viewport().get_texture().get_image()
 		var err := img.save_png(out_dir + "/01_" + hero_id + "_torii_idle.png")
 		print("BATCH2 SHOT (", hero_id, ") err=", err, " height=", h)
+
+	get_tree().quit()
+
+func _run_showcase_capture() -> void:
+	var out_dir := "res://captures/showcase"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(out_dir))
+
+	var pc := player as PlayerController
+
+	var capture_cam := Camera3D.new()
+	capture_cam.name = "ShowcaseCaptureCamera"
+	capture_cam.near = 0.08
+	capture_cam.far = 420.0
+	add_child(capture_cam)
+
+	print("SHOWCASE CAPTURE WARMUP START")
+	for _i in range(4):
+		await get_tree().process_frame
+
+	# Shot 1: Character Selector Panel OPEN + Combat Action Bar visible, Luffy, 3/4 front,
+	# framed cleanly on the right-center so the left selector panel & bottom combat bar never cover him.
+	pc.clear_active_vfx()
+	player.switch_hero("luffy")
+	var p1x := TerrainMath.get_path_center_x(19.5)
+	var p1y := TerrainMath.get_height(p1x, 19.5)
+	player.position = Vector3(p1x, p1y, 19.5)
+	player.set_pose_for_capture("Idle", 0.35, PI - 0.30)
+	player.set_hud_visible(true)
+	pc.set_combat_bar_visible(true)
+	pc.set_selector_open(true)
+	capture_cam.fov = 40.0
+	capture_cam.position = Vector3(p1x + 1.25, p1y + 1.38, 19.5 + 3.35)
+	capture_cam.look_at(Vector3(p1x - 0.35, p1y + 1.02, 19.5), Vector3.UP)
+	capture_cam.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img1 := get_viewport().get_texture().get_image()
+	print("SHOWCASE 1 err=", img1.save_png(out_dir + "/01_selector_ui.png"))
+
+	pc.set_selector_open(false)
+
+	# Shot 2: Luffy mid-Attack punch (t=0.45s peak right arm extension) on clean Torii path, 3/4 front combat camera.
+	pc.clear_active_vfx()
+	player.switch_hero("luffy")
+	var p2z := 19.2
+	var p2x := TerrainMath.get_path_center_x(p2z)
+	var p2y := TerrainMath.get_height(p2x, p2z)
+	player.position = Vector3(p2x, p2y, p2z)
+	player.set_hud_visible(false)
+	pc.set_combat_bar_visible(true)
+	player.set_pose_for_capture("Attack", 0.45, PI - 0.38)
+	pc.spawn_showcase_vfx("punch", Vector3(0.18, 1.18, -0.58))
+	capture_cam.fov = 38.0
+	capture_cam.position = Vector3(p2x + 1.45, p2y + 1.28, p2z + 2.85)
+	capture_cam.look_at(Vector3(p2x, p2y + 1.02, p2z), Vector3.UP)
+	capture_cam.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img2 := get_viewport().get_texture().get_image()
+	print("SHOWCASE 2 err=", img2.save_png(out_dir + "/02_combat_punch_luffy.png"))
+
+	# Shot 3: Erza mid-Kick (t=0.80s peak right leg extension) on clean Torii path, 3/4 front combat camera.
+	pc.clear_active_vfx()
+	player.switch_hero("erza")
+	var p3z := 19.2
+	var p3x := TerrainMath.get_path_center_x(p3z)
+	var p3y := TerrainMath.get_height(p3x, p3z)
+	player.position = Vector3(p3x, p3y, p3z)
+	player.set_hud_visible(false)
+	pc.set_combat_bar_visible(true)
+	player.set_pose_for_capture("Kick", 0.80, PI - 0.42)
+	pc.spawn_showcase_vfx("kick", Vector3(0.10, 0.82, -0.55))
+	capture_cam.fov = 38.0
+	capture_cam.position = Vector3(p3x + 1.55, p3y + 1.20, p3z + 2.95)
+	capture_cam.look_at(Vector3(p3x, p3y + 0.92, p3z), Vector3.UP)
+	capture_cam.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img3 := get_viewport().get_texture().get_image()
+	print("SHOWCASE 3 err=", img3.save_png(out_dir + "/03_combat_kick_erza.png"))
+
+	# Shot 4: Escanor mid heavy-Attack combo pose in front of the Torii, golden-hour sun + golden heavy VFX.
+	pc.clear_active_vfx()
+	player.switch_hero("escanor")
+	var p4z := 19.0
+	var p4x := TerrainMath.get_path_center_x(p4z)
+	var p4y := TerrainMath.get_height(p4x, p4z)
+	player.position = Vector3(p4x, p4y, p4z)
+	player.set_hud_visible(false)
+	pc.set_combat_bar_visible(true)
+	player.set_pose_for_capture("Attack", 1.25, PI - 0.40)
+	pc.spawn_showcase_vfx("heavy", Vector3(0.32, 2.02, -0.15))
+	capture_cam.fov = 40.0
+	capture_cam.position = Vector3(p4x + 2.05, p4y + 1.62, p4z + 2.95)
+	capture_cam.look_at(Vector3(p4x, p4y + 1.28, p4z), Vector3.UP)
+	capture_cam.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img4 := get_viewport().get_texture().get_image()
+	print("SHOWCASE 4 err=", img4.save_png(out_dir + "/04_combat_combo_escanor.png"))
+
+	# Shot 5: Shanks full-body 3/4 front Torii idle (same framing as Batch 2/3 heroes).
+	pc.clear_active_vfx()
+	player.switch_hero("shanks")
+	var h5: float = pc.get_hero_height("shanks")
+	var p5z := 19.8
+	var p5x := TerrainMath.get_path_center_x(p5z)
+	var p5y := TerrainMath.get_height(p5x, p5z)
+	player.set_hud_visible(true)
+	pc.set_combat_bar_visible(false)
+	player.position = Vector3(p5x, p5y, p5z)
+	player.set_pose_for_capture("Idle", 0.45, PI - 0.30)
+	capture_cam.fov = 38.0
+	capture_cam.position = Vector3(p5x + 0.85, p5y + h5 * 0.60, p5z + 3.9)
+	capture_cam.look_at(Vector3(p5x, p5y + h5 * 0.56, p5z), Vector3.UP)
+	capture_cam.current = true
+	for _f in range(3):
+		await get_tree().process_frame
+	var img5 := get_viewport().get_texture().get_image()
+	var err5 := img5.save_png(out_dir + "/05_shanks_torii_idle.png")
+	var err5b := img5.save_png("res://captures/shanks/02_shanks_torii_idle.png")
+	print("SHOWCASE 5 err=", err5, " copy_err=", err5b)
 
 	get_tree().quit()
