@@ -2,14 +2,22 @@ class_name PlayerController
 extends CharacterBody3D
 
 const HERO_MODELS := {
-	"naruto": "res://assets/models/hero/naruto_hero_animated.glb",
 	"ronin": "res://assets/models/hero/ronin_hero_animated.glb",
+	"naruto": "res://assets/models/hero/naruto_hero_animated.glb",
+	"luffy": "res://assets/models/hero/luffy_hero_animated.glb",
+	"sasuke": "res://assets/models/hero/sasuke_hero_animated.glb",
+	"meliodas": "res://assets/models/hero/meliodas_hero_animated.glb",
+	"shanks": "res://assets/models/hero/shanks_hero_animated.glb",
 }
 const HERO_LABELS := {
-	"naruto": "Naruto",
 	"ronin": "Ronin",
+	"naruto": "Naruto",
+	"luffy": "Luffy",
+	"sasuke": "Sasuke",
+	"meliodas": "Meliodas",
+	"shanks": "Shanks",
 }
-const HERO_ORDER := ["naruto", "ronin"]
+const HERO_ORDER := ["ronin", "naruto", "luffy", "sasuke", "meliodas", "shanks"]
 
 @export var default_hero: String = "naruto"
 @export var walk_speed: float = 4.8
@@ -117,7 +125,33 @@ func switch_hero(hero_id: String) -> void:
 				anim_player.pause()
 			current_anim = target_clip
 
+	_update_camera_pivot_for_hero(hero_id)
 	_update_hud_text()
+
+func get_hero_height(hero_id: String) -> float:
+	var m := hero_models.get(hero_id, null) as Node3D
+	if m == null:
+		return 1.75
+	var combined := AABB()
+	var first := true
+	for n in m.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var world_aabb: AABB = mi.global_transform * mi.mesh.get_aabb()
+		if first:
+			combined = world_aabb
+			first = false
+		else:
+			combined = combined.merge(world_aabb)
+	return combined.size.y if not first else 1.75
+
+func _update_camera_pivot_for_hero(hero_id: String) -> void:
+	if pivot == null:
+		return
+	var h := get_hero_height(hero_id)
+	# Keep the orbit pivot roughly at chest/head height for any hero stature
+	pivot.position.y = clampf(h * 0.88, 1.05, 1.85)
 
 func cycle_hero() -> void:
 	var idx := HERO_ORDER.find(current_hero_id)
@@ -254,7 +288,7 @@ func _update_hud_text() -> void:
 	if hud_label == null:
 		return
 	var hero_name: String = HERO_LABELS.get(current_hero_id, current_hero_id.capitalize())
-	hud_label.text = "Héros : %s   |   Tab / 1-2 : Changer héros (Naruto / Ronin)   |   H : Masquer HUD\nWASD / Flèches : Marcher   |   Shift : Courir   |   Espace : Sauter   |   F / Clic : Attaque   |   K : Coup de pied   |   V : Victoire" % hero_name
+	hud_label.text = "Héros : %s   |   Tab / 1-6 : Changer héros (Ronin / Naruto / Luffy / Sasuke / Meliodas / Shanks)   |   H : Masquer HUD\nWASD / Flèches : Marcher   |   Shift : Courir   |   Espace : Sauter   |   F / Clic : Attaque   |   K : Coup de pied   |   V : Victoire" % hero_name
 
 func set_hud_visible(v: bool) -> void:
 	if hud_panel != null:
@@ -277,9 +311,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_TAB:
 			cycle_hero()
 		elif event.keycode == KEY_1:
-			switch_hero("naruto")
-		elif event.keycode == KEY_2:
 			switch_hero("ronin")
+		elif event.keycode == KEY_2:
+			switch_hero("naruto")
+		elif event.keycode == KEY_3:
+			switch_hero("luffy")
+		elif event.keycode == KEY_4:
+			switch_hero("sasuke")
+		elif event.keycode == KEY_5:
+			switch_hero("meliodas")
+		elif event.keycode == KEY_6:
+			switch_hero("shanks")
 		elif event.keycode == KEY_F:
 			trigger_action("Attack")
 		elif event.keycode == KEY_K:
