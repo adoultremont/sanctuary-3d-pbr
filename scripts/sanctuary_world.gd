@@ -13,6 +13,7 @@ var is_hero_capture_mode: bool = false
 var is_naruto_capture_mode: bool = false
 var is_naruto_shot4_only: bool = false
 var is_batch1_capture_mode: bool = false
+var is_batch2_capture_mode: bool = false
 var capture_char_id: String = ""
 
 func _ready() -> void:
@@ -27,6 +28,8 @@ func _ready() -> void:
 			is_naruto_shot4_only = true
 		elif arg == "--capture-batch1":
 			is_batch1_capture_mode = true
+		elif arg == "--capture-batch2":
+			is_batch2_capture_mode = true
 		elif arg.begins_with("--capture-char="):
 			capture_char_id = arg.substr("--capture-char=".length())
 
@@ -52,6 +55,8 @@ func _ready() -> void:
 		call_deferred("_run_hero_capture_sequence", "naruto", "res://captures/naruto", "naruto", true)
 	elif is_batch1_capture_mode:
 		call_deferred("_run_roster_capture_sequence", ["luffy", "sasuke", "meliodas", "shanks"])
+	elif is_batch2_capture_mode:
+		call_deferred("_run_batch2_fast_capture", ["natsu", "kaito", "erza", "diane"])
 	elif capture_char_id != "":
 		call_deferred("_run_roster_capture_sequence", [capture_char_id])
 
@@ -1151,5 +1156,43 @@ func _run_roster_capture_sequence(hero_ids: Array) -> void:
 			await get_tree().process_frame
 		var img2 := get_viewport().get_texture().get_image()
 		print("ROSTER SHOT 2 (", hero_id, ") err=", img2.save_png(out_dir + "/02_" + hero_id + "_torii_idle.png"))
+
+	get_tree().quit()
+
+func _run_batch2_fast_capture(hero_ids: Array) -> void:
+	var capture_cam := Camera3D.new()
+	capture_cam.name = "Batch2CaptureCamera"
+	capture_cam.fov = 38.0
+	capture_cam.near = 0.08
+	capture_cam.far = 420.0
+	add_child(capture_cam)
+
+	print("BATCH2 CAPTURE WARMUP START")
+	for _i in range(4):
+		await get_tree().process_frame
+
+	for hero_id in hero_ids:
+		player.switch_hero(hero_id)
+		var h: float = (player as PlayerController).get_hero_height(hero_id)
+
+		var pz := 19.8
+		var px := TerrainMath.get_path_center_x(pz)
+		var py := TerrainMath.get_height(px, pz)
+
+		player.set_hud_visible(true)
+		player.position = Vector3(px, py, pz)
+		player.set_pose_for_capture("Idle", 0.45, PI - 0.30)
+
+		capture_cam.position = Vector3(px + 0.85, py + h * 0.60, pz + 3.9)
+		capture_cam.look_at(Vector3(px, py + h * 0.56, pz), Vector3.UP)
+		capture_cam.current = true
+
+		for _f in range(3):
+			await get_tree().process_frame
+
+		var out_dir: String = "res://captures/" + hero_id
+		var img := get_viewport().get_texture().get_image()
+		var err := img.save_png(out_dir + "/01_" + hero_id + "_torii_idle.png")
+		print("BATCH2 SHOT (", hero_id, ") err=", err, " height=", h)
 
 	get_tree().quit()
