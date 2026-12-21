@@ -1,8 +1,17 @@
 class_name PlayerController
 extends CharacterBody3D
 
-const HERO_MODEL_PATH := "res://assets/models/hero/ronin_hero_animated.glb"
+const HERO_MODELS := {
+	"naruto": "res://assets/models/hero/naruto_hero_animated.glb",
+	"ronin": "res://assets/models/hero/ronin_hero_animated.glb",
+}
+const HERO_LABELS := {
+	"naruto": "Naruto",
+	"ronin": "Ronin",
+}
+const HERO_ORDER := ["naruto", "ronin"]
 
+@export var default_hero: String = "naruto"
 @export var walk_speed: float = 4.8
 @export var sprint_speed: float = 8.4
 @export var jump_velocity: float = 5.4
@@ -20,6 +29,12 @@ var hero_model: Node3D
 var skeleton: Skeleton3D
 var anim_player: AnimationPlayer
 var hud_panel: Control
+var hud_label: Label
+
+var hero_models: Dictionary = {}
+var hero_skeletons: Dictionary = {}
+var hero_anim_players: Dictionary = {}
+var current_hero_id: String = "naruto"
 
 var current_anim: String = ""
 var action_anim: String = ""
@@ -38,28 +53,76 @@ func _ready() -> void:
 	col.position = Vector3(0.0, 0.88, 0.0)
 	add_child(col)
 
-	_build_ronin_visual()
+	_build_hero_visuals()
 	_build_camera_rig()
 	_build_hud()
+	switch_hero(default_hero if HERO_MODELS.has(default_hero) else "naruto")
 
-func _build_ronin_visual() -> void:
+func _build_hero_visuals() -> void:
 	visual_root = Node3D.new()
-	visual_root.name = "RoninVisual"
+	visual_root.name = "HeroVisual"
 	add_child(visual_root)
 
-	var scene := load(HERO_MODEL_PATH) as PackedScene
-	if scene == null:
-		push_error("Failed to load hero model: " + HERO_MODEL_PATH)
+	for hero_id in HERO_ORDER:
+		var path: String = HERO_MODELS[hero_id]
+		var scene := load(path) as PackedScene
+		if scene == null:
+			push_error("Failed to load hero model: " + path)
+			continue
+
+		var inst := scene.instantiate() as Node3D
+		inst.name = hero_id.capitalize() + "HeroModel"
+		# glTF/Meshy biped faces +Z locally; Godot CharacterBody3D forward is -Z
+		inst.rotation.y = PI
+		inst.visible = false
+		visual_root.add_child(inst)
+
+		_polish_hero_materials(inst)
+		var refs := _setup_animation_player(inst)
+		hero_models[hero_id] = inst
+		if refs["skeleton"] != null:
+			hero_skeletons[hero_id] = refs["skeleton"]
+		if refs["anim_player"] != null:
+			hero_anim_players[hero_id] = refs["anim_player"]
+
+func switch_hero(hero_id: String) -> void:
+	if not hero_models.has(hero_id):
 		return
 
-	hero_model = scene.instantiate()
-	hero_model.name = "RoninHeroModel"
-	# glTF/Meshy biped faces +Z locally; Godot CharacterBody3D forward is -Z
-	hero_model.rotation.y = PI
-	visual_root.add_child(hero_model)
+	var prev_anim := current_anim if current_anim != "" else "Idle"
+	var prev_pos := 0.0
+	var prev_playing := false
+	if anim_player != null and anim_player.has_animation(prev_anim):
+		prev_pos = anim_player.current_animation_position
+		prev_playing = anim_player.is_playing()
 
-	_polish_hero_materials(hero_model)
-	_setup_animation_player(hero_model)
+	for id in hero_models.keys():
+		var m := hero_models[id] as Node3D
+		if m != null:
+			m.visible = (id == hero_id)
+
+	current_hero_id = hero_id
+	hero_model = hero_models.get(hero_id, null) as Node3D
+	skeleton = hero_skeletons.get(hero_id, null) as Skeleton3D
+	anim_player = hero_anim_players.get(hero_id, null) as AnimationPlayer
+
+	if anim_player != null:
+		var target_clip := prev_anim if anim_player.has_animation(prev_anim) else "Idle"
+		if anim_player.has_animation(target_clip):
+			anim_player.play(target_clip, 0.0, 1.0)
+			var anim := anim_player.get_animation(target_clip)
+			if anim != null and anim.length > 0.02:
+				anim_player.seek(fmod(prev_pos, anim.length), true)
+			if capture_pose_locked and not prev_playing:
+				anim_player.pause()
+			current_anim = target_clip
+
+	_update_hud_text()
+
+func cycle_hero() -> void:
+	var idx := HERO_ORDER.find(current_hero_id)
+	var next_id: String = HERO_ORDER[(idx + 1) % HERO_ORDER.size()]
+	switch_hero(next_id)
 
 func _polish_hero_materials(root: Node) -> void:
 	var meshes := root.find_children("*", "MeshInstance3D", true, false)
@@ -87,26 +150,29 @@ func _polish_hero_materials(root: Node) -> void:
 				mat.rim_tint = 0.48
 				mi.set_surface_override_material(surf_idx, mat)
 
-func _setup_animation_player(root: Node) -> void:
+func _setup_animation_player(root: Node) -> Dictionary:
+	var found_skel: Skeleton3D = null
 	var skels := root.find_children("*", "Skeleton3D", true, false)
 	if skels.size() > 0:
-		skeleton = skels[0] as Skeleton3D
+		found_skel = skels[0] as Skeleton3D
 
+	var found_player: AnimationPlayer = null
 	var players := root.find_children("*", "AnimationPlayer", true, false)
 	if players.size() == 0:
-		push_warning("No AnimationPlayer found in hero model")
-		return
+		push_warning("No AnimationPlayer found in hero model: " + root.name)
+		return {"skeleton": found_skel, "anim_player": null}
 
-	anim_player = players[0] as AnimationPlayer
+	found_player = players[0] as AnimationPlayer
 	var looping_clips := ["Idle", "Walk", "Run"]
-	for clip_name in anim_player.get_animation_list():
-		var anim := anim_player.get_animation(clip_name)
+	for clip_name in found_player.get_animation_list():
+		var anim := found_player.get_animation(clip_name)
 		if anim != null:
 			anim.loop_mode = Animation.LOOP_LINEAR if clip_name in looping_clips else Animation.LOOP_NONE
 
-	if anim_player.has_animation("Idle"):
-		anim_player.play("Idle")
-		current_anim = "Idle"
+	if found_player.has_animation("Idle"):
+		found_player.play("Idle")
+
+	return {"skeleton": found_skel, "anim_player": found_player}
 
 func _play_anim(clip_name: String, blend: float = 0.16, speed: float = 1.0) -> void:
 	if anim_player == null or not anim_player.has_animation(clip_name):
@@ -178,12 +244,17 @@ func _build_hud() -> void:
 	hud_panel.add_theme_stylebox_override("panel", sb)
 	layer.add_child(hud_panel)
 
-	var lbl := Label.new()
-	lbl.text = "WASD / Flèches : Marcher   |   Shift : Courir   |   Espace : Sauter   |   F / Clic : Attaque   |   K : Coup de pied
-Souris / Q-E : Caméra   |   V : Victoire   |   Échap : Libérer souris   |   H : Masquer HUD"
-	lbl.add_theme_color_override("font_color", Color(0.95, 0.93, 0.88, 0.92))
-	lbl.add_theme_font_size_override("font_size", 13)
-	hud_panel.add_child(lbl)
+	hud_label = Label.new()
+	hud_label.add_theme_color_override("font_color", Color(0.95, 0.93, 0.88, 0.92))
+	hud_label.add_theme_font_size_override("font_size", 13)
+	hud_panel.add_child(hud_label)
+	_update_hud_text()
+
+func _update_hud_text() -> void:
+	if hud_label == null:
+		return
+	var hero_name: String = HERO_LABELS.get(current_hero_id, current_hero_id.capitalize())
+	hud_label.text = "Héros : %s   |   Tab / 1-2 : Changer héros (Naruto / Ronin)   |   H : Masquer HUD\nWASD / Flèches : Marcher   |   Shift : Courir   |   Espace : Sauter   |   F / Clic : Attaque   |   K : Coup de pied   |   V : Victoire" % hero_name
 
 func set_hud_visible(v: bool) -> void:
 	if hud_panel != null:
@@ -203,6 +274,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		elif event.keycode == KEY_TAB:
+			cycle_hero()
+		elif event.keycode == KEY_1:
+			switch_hero("naruto")
+		elif event.keycode == KEY_2:
+			switch_hero("ronin")
 		elif event.keycode == KEY_F:
 			trigger_action("Attack")
 		elif event.keycode == KEY_K:

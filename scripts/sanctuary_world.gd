@@ -10,6 +10,8 @@ var lantern_base_energies: Array[float] = []
 var time_acc: float = 0.0
 var is_capture_mode: bool = false
 var is_hero_capture_mode: bool = false
+var is_naruto_capture_mode: bool = false
+var is_naruto_shot4_only: bool = false
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -17,6 +19,10 @@ func _ready() -> void:
 			is_capture_mode = true
 		elif arg == "--capture-hero":
 			is_hero_capture_mode = true
+		elif arg == "--capture-naruto":
+			is_naruto_capture_mode = true
+		elif arg == "--capture-naruto-shot4":
+			is_naruto_shot4_only = true
 
 	_setup_environment_and_sun()
 	_build_terrain()
@@ -33,7 +39,11 @@ func _ready() -> void:
 	if is_capture_mode:
 		call_deferred("_run_capture_sequence")
 	elif is_hero_capture_mode:
-		call_deferred("_run_hero_capture_sequence")
+		call_deferred("_run_hero_capture_sequence", "ronin", "res://captures/hero", "hero")
+	elif is_naruto_capture_mode:
+		call_deferred("_run_hero_capture_sequence", "naruto", "res://captures/naruto", "naruto", false)
+	elif is_naruto_shot4_only:
+		call_deferred("_run_hero_capture_sequence", "naruto", "res://captures/naruto", "naruto", true)
 
 func _process(delta: float) -> void:
 	time_acc += delta
@@ -985,7 +995,8 @@ func _run_capture_sequence() -> void:
 	get_tree().quit()
 
 
-func _run_hero_capture_sequence() -> void:
+func _run_hero_capture_sequence(hero_id: String = "ronin", out_dir: String = "res://captures/hero", prefix: String = "hero", shot4_only: bool = false) -> void:
+	player.switch_hero(hero_id)
 	var capture_cam := Camera3D.new()
 	capture_cam.name = "HeroCaptureCamera"
 	capture_cam.fov = 40.0
@@ -996,6 +1007,27 @@ func _run_hero_capture_sequence() -> void:
 	print("HERO CAPTURE WARMUP START")
 	for _i in range(4):
 		await get_tree().process_frame
+
+	if not shot4_only:
+		pass
+	if shot4_only:
+		var p4x_s := 13.2
+		var p4z_s := 4.4
+		var p4y_s := TerrainMath.get_height(p4x_s, p4z_s)
+		player.set_hud_visible(false)
+		player.position = Vector3(p4x_s, p4y_s, p4z_s)
+		player.set_pose_for_capture("Attack", 0.35, -1.25)
+		capture_cam.fov = 50.0
+		var c4y_s := TerrainMath.get_height(10.2, 5.6) + 2.15
+		capture_cam.position = Vector3(10.2, c4y_s, 5.6)
+		capture_cam.look_at(Vector3(22.0, p4y_s + 0.7, -7.2), Vector3.UP)
+		capture_cam.current = true
+		for _f in range(3):
+			await get_tree().process_frame
+		var img4_s := get_viewport().get_texture().get_image()
+		print("HERO SHOT 4 err=", img4_s.save_png(out_dir + "/04_" + prefix + "_action_pond.png"), " size=", img4_s.get_width(), "x", img4_s.get_height(), " p4y=", p4y_s, " water_y=", TerrainMath.WATER_Y)
+		get_tree().quit()
+		return
 
 	# Shot 1: Close-up 3/4 front portrait of hero in golden-hour sanctuary light
 	var p1x := TerrainMath.get_path_center_x(19.5)
@@ -1011,7 +1043,7 @@ func _run_hero_capture_sequence() -> void:
 	for _f in range(3):
 		await get_tree().process_frame
 	var img1 := get_viewport().get_texture().get_image()
-	print("HERO SHOT 1 err=", img1.save_png("res://captures/hero/01_hero_closeup_front.png"), " size=", img1.get_width(), "x", img1.get_height())
+	print("HERO SHOT 1 err=", img1.save_png(out_dir + "/01_" + prefix + "_closeup_front.png"), " size=", img1.get_width(), "x", img1.get_height())
 
 	# Shot 2: 3rd-person view of hero standing grounded on stone path near Torii gate
 	var p2x := TerrainMath.get_path_center_x(20.5)
@@ -1026,7 +1058,7 @@ func _run_hero_capture_sequence() -> void:
 	for _f in range(3):
 		await get_tree().process_frame
 	var img2 := get_viewport().get_texture().get_image()
-	print("HERO SHOT 2 err=", img2.save_png("res://captures/hero/02_hero_torii_idle.png"), " size=", img2.get_width(), "x", img2.get_height())
+	print("HERO SHOT 2 err=", img2.save_png(out_dir + "/02_" + prefix + "_torii_idle.png"), " size=", img2.get_width(), "x", img2.get_height())
 
 	# Shot 3: Hero mid-run/stride along open approach path with grass, sakura/maples, and golden sky behind
 	var p3x := TerrainMath.get_path_center_x(23.5)
@@ -1042,23 +1074,23 @@ func _run_hero_capture_sequence() -> void:
 	for _f in range(3):
 		await get_tree().process_frame
 	var img3 := get_viewport().get_texture().get_image()
-	print("HERO SHOT 3 err=", img3.save_png("res://captures/hero/03_hero_running.png"), " size=", img3.get_width(), "x", img3.get_height())
+	print("HERO SHOT 3 err=", img3.save_png(out_dir + "/03_" + prefix + "_running.png"), " size=", img3.get_width(), "x", img3.get_height())
 
-	# Shot 4: Hero in dynamic Attack pose on open grassy bank overlooking reflective pond & waterfall
-	var p4x := 9.8
-	var p4z := 3.2
+	# Shot 4: Hero in dynamic Attack pose on open dry grassy bank overlooking reflective pond & waterfall
+	var p4x := 13.2
+	var p4z := 4.4
 	var p4y := TerrainMath.get_height(p4x, p4z)
 	player.set_hud_visible(false)
 	player.position = Vector3(p4x, p4y, p4z)
-	player.set_pose_for_capture("Attack", 0.35, -1.05)
-	capture_cam.fov = 52.0
-	var c4y := TerrainMath.get_height(7.2, 5.8) + 2.15
-	capture_cam.position = Vector3(7.2, c4y, 5.8)
-	capture_cam.look_at(Vector3(22.5, p4y + 1.2, -8.2), Vector3.UP)
+	player.set_pose_for_capture("Attack", 0.35, -1.25)
+	capture_cam.fov = 50.0
+	var c4y := TerrainMath.get_height(10.2, 5.6) + 2.15
+	capture_cam.position = Vector3(10.2, c4y, 5.6)
+	capture_cam.look_at(Vector3(22.0, p4y + 0.7, -7.2), Vector3.UP)
 	capture_cam.current = true
 	for _f in range(3):
 		await get_tree().process_frame
 	var img4 := get_viewport().get_texture().get_image()
-	print("HERO SHOT 4 err=", img4.save_png("res://captures/hero/04_hero_action_pond.png"), " size=", img4.get_width(), "x", img4.get_height())
+	print("HERO SHOT 4 err=", img4.save_png(out_dir + "/04_" + prefix + "_action_pond.png"), " size=", img4.get_width(), "x", img4.get_height())
 
 	get_tree().quit()
