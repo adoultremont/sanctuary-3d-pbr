@@ -8,6 +8,10 @@ const HERO_MODELS := {
 	"sasuke": "res://assets/models/hero/sasuke_hero_animated.glb",
 	"meliodas": "res://assets/models/hero/meliodas_hero_animated.glb",
 	"shanks": "res://assets/models/hero/shanks_hero_animated.glb",
+	"natsu": "res://assets/models/hero/natsu_hero_animated.glb",
+	"kaito": "res://assets/models/hero/kaito_hero_animated.glb",
+	"erza": "res://assets/models/hero/erza_hero_animated.glb",
+	"diane": "res://assets/models/hero/diane_hero_animated.glb",
 }
 const HERO_LABELS := {
 	"ronin": "Ronin",
@@ -16,8 +20,12 @@ const HERO_LABELS := {
 	"sasuke": "Sasuke",
 	"meliodas": "Meliodas",
 	"shanks": "Shanks",
+	"natsu": "Natsu",
+	"kaito": "Kaito",
+	"erza": "Erza",
+	"diane": "Diane",
 }
-const HERO_ORDER := ["ronin", "naruto", "luffy", "sasuke", "meliodas", "shanks"]
+const HERO_ORDER := ["ronin", "naruto", "luffy", "sasuke", "meliodas", "shanks", "natsu", "kaito", "erza", "diane"]
 
 @export var default_hero: String = "naruto"
 @export var walk_speed: float = 4.8
@@ -144,7 +152,12 @@ func get_hero_height(hero_id: String) -> float:
 			first = false
 		else:
 			combined = combined.merge(world_aabb)
-	return combined.size.y if not first else 1.75
+	if first:
+		return 1.75
+	var height := combined.size.y
+	if height > 0.005 and height < 0.2:
+		height *= 100.0
+	return height
 
 func _update_camera_pivot_for_hero(hero_id: String) -> void:
 	if pivot == null:
@@ -288,7 +301,7 @@ func _update_hud_text() -> void:
 	if hud_label == null:
 		return
 	var hero_name: String = HERO_LABELS.get(current_hero_id, current_hero_id.capitalize())
-	hud_label.text = "Héros : %s   |   Tab / 1-6 : Changer héros (Ronin / Naruto / Luffy / Sasuke / Meliodas / Shanks)   |   H : Masquer HUD\nWASD / Flèches : Marcher   |   Shift : Courir   |   Espace : Sauter   |   F / Clic : Attaque   |   K : Coup de pied   |   V : Victoire" % hero_name
+	hud_label.text = "Héros : %s   |   Tab / 1-0 : Changer héros (Ronin, Naruto, Luffy, Sasuke, Meliodas, Shanks, Natsu, Kaito, Erza, Diane)   |   H : Masquer HUD\nWASD / Flèches : Marcher   |   Shift : Courir   |   Espace : Sauter   |   F / Clic : Attaque   |   K : Coup de pied   |   V : Victoire" % hero_name
 
 func set_hud_visible(v: bool) -> void:
 	if hud_panel != null:
@@ -311,17 +324,25 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_TAB:
 			cycle_hero()
 		elif event.keycode == KEY_1:
-			switch_hero("ronin")
+			switch_hero(HERO_ORDER[0])
 		elif event.keycode == KEY_2:
-			switch_hero("naruto")
+			switch_hero(HERO_ORDER[1])
 		elif event.keycode == KEY_3:
-			switch_hero("luffy")
+			switch_hero(HERO_ORDER[2])
 		elif event.keycode == KEY_4:
-			switch_hero("sasuke")
+			switch_hero(HERO_ORDER[3])
 		elif event.keycode == KEY_5:
-			switch_hero("meliodas")
+			switch_hero(HERO_ORDER[4])
 		elif event.keycode == KEY_6:
-			switch_hero("shanks")
+			switch_hero(HERO_ORDER[5])
+		elif event.keycode == KEY_7:
+			switch_hero(HERO_ORDER[6])
+		elif event.keycode == KEY_8:
+			switch_hero(HERO_ORDER[7])
+		elif event.keycode == KEY_9:
+			switch_hero(HERO_ORDER[8])
+		elif event.keycode == KEY_0:
+			switch_hero(HERO_ORDER[9])
 		elif event.keycode == KEY_F:
 			trigger_action("Attack")
 		elif event.keycode == KEY_K:
