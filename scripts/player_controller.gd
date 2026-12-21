@@ -12,6 +12,10 @@ const HERO_MODELS := {
 	"kaito": "res://assets/models/hero/kaito_hero_animated.glb",
 	"erza": "res://assets/models/hero/erza_hero_animated.glb",
 	"diane": "res://assets/models/hero/diane_hero_animated.glb",
+	"shinra": "res://assets/models/hero/shinra_hero_animated.glb",
+	"acnologia": "res://assets/models/hero/acnologia_hero_animated.glb",
+	"itachi": "res://assets/models/hero/itachi_hero_animated.glb",
+	"escanor": "res://assets/models/hero/escanor_hero_animated.glb",
 }
 const HERO_LABELS := {
 	"ronin": "Ronin",
@@ -24,8 +28,12 @@ const HERO_LABELS := {
 	"kaito": "Kaito",
 	"erza": "Erza",
 	"diane": "Diane",
+	"shinra": "Shinra",
+	"acnologia": "Acnologia",
+	"itachi": "Itachi",
+	"escanor": "Escanor",
 }
-const HERO_ORDER := ["ronin", "naruto", "luffy", "sasuke", "meliodas", "shanks", "natsu", "kaito", "erza", "diane"]
+const HERO_ORDER := ["ronin", "naruto", "luffy", "sasuke", "meliodas", "shanks", "natsu", "kaito", "erza", "diane", "shinra", "acnologia", "itachi", "escanor"]
 
 @export var default_hero: String = "naruto"
 @export var walk_speed: float = 4.8
@@ -164,12 +172,16 @@ func _update_camera_pivot_for_hero(hero_id: String) -> void:
 		return
 	var h := get_hero_height(hero_id)
 	# Keep the orbit pivot roughly at chest/head height for any hero stature
-	pivot.position.y = clampf(h * 0.88, 1.05, 1.85)
+	pivot.position.y = clampf(h * 0.88, 1.05, 1.95)
 
-func cycle_hero() -> void:
+func cycle_hero(direction: int = 1) -> void:
 	var idx := HERO_ORDER.find(current_hero_id)
-	var next_id: String = HERO_ORDER[(idx + 1) % HERO_ORDER.size()]
+	var count := HERO_ORDER.size()
+	var next_id: String = HERO_ORDER[((idx + direction) % count + count) % count]
 	switch_hero(next_id)
+
+func cycle_hero_prev() -> void:
+	cycle_hero(-1)
 
 func _polish_hero_materials(root: Node) -> void:
 	var meshes := root.find_children("*", "MeshInstance3D", true, false)
@@ -301,7 +313,9 @@ func _update_hud_text() -> void:
 	if hud_label == null:
 		return
 	var hero_name: String = HERO_LABELS.get(current_hero_id, current_hero_id.capitalize())
-	hud_label.text = "Héros : %s   |   Tab / 1-0 : Changer héros (Ronin, Naruto, Luffy, Sasuke, Meliodas, Shanks, Natsu, Kaito, Erza, Diane)   |   H : Masquer HUD\nWASD / Flèches : Marcher   |   Shift : Courir   |   Espace : Sauter   |   F / Clic : Attaque   |   K : Coup de pied   |   V : Victoire" % hero_name
+	var idx := HERO_ORDER.find(current_hero_id)
+	var total := HERO_ORDER.size()
+	hud_label.text = "Héros : %s (%d/%d) | Tab / Shift+Tab : Changer\nWASD / Flèches : Marcher | Shift : Courir | Espace : Sauter | F / Clic : Attaque | K : Coup de pied | V : Victoire" % [hero_name, idx + 1, total]
 
 func set_hud_visible(v: bool) -> void:
 	if hud_panel != null:
@@ -322,7 +336,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.keycode == KEY_ESCAPE:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		elif event.keycode == KEY_TAB:
+			if event.shift_pressed:
+				cycle_hero_prev()
+			else:
+				cycle_hero()
+		elif event.keycode == KEY_BRACKETRIGHT:
 			cycle_hero()
+		elif event.keycode == KEY_BRACKETLEFT:
+			cycle_hero_prev()
 		elif event.keycode == KEY_1:
 			switch_hero(HERO_ORDER[0])
 		elif event.keycode == KEY_2:

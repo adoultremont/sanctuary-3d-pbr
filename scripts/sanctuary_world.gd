@@ -14,6 +14,7 @@ var is_naruto_capture_mode: bool = false
 var is_naruto_shot4_only: bool = false
 var is_batch1_capture_mode: bool = false
 var is_batch2_capture_mode: bool = false
+var is_batch3_capture_mode: bool = false
 var capture_char_id: String = ""
 
 func _ready() -> void:
@@ -30,6 +31,8 @@ func _ready() -> void:
 			is_batch1_capture_mode = true
 		elif arg == "--capture-batch2":
 			is_batch2_capture_mode = true
+		elif arg == "--capture-batch3":
+			is_batch3_capture_mode = true
 		elif arg.begins_with("--capture-char="):
 			capture_char_id = arg.substr("--capture-char=".length())
 
@@ -57,6 +60,8 @@ func _ready() -> void:
 		call_deferred("_run_roster_capture_sequence", ["luffy", "sasuke", "meliodas", "shanks"])
 	elif is_batch2_capture_mode:
 		call_deferred("_run_batch2_fast_capture", ["natsu", "kaito", "erza", "diane"])
+	elif is_batch3_capture_mode:
+		call_deferred("_run_batch2_fast_capture", ["shinra", "acnologia", "itachi", "escanor"])
 	elif capture_char_id != "":
 		call_deferred("_run_roster_capture_sequence", [capture_char_id])
 
