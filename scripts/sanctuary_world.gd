@@ -2,9 +2,19 @@ extends Node3D
 
 const TerrainMath = preload("res://scripts/terrain_math.gd")
 const PlayerController = preload("res://scripts/player_controller.gd")
+const MagmaOni = preload("res://scripts/magma_oni_boss.gd")
+const CombatVfx = preload("res://scripts/combat_vfx.gd")
+const AtmosphereController = preload("res://scripts/atmosphere_controller.gd")
 const HDRI_PATH := "res://assets/hdri/kiara_1_dawn_2k.hdr"
 
+## Boss arenas: upper terrace in front of the pagoda, then the torii courtyard
+const ARENAS: Array[Vector3] = [Vector3(0.0, 0.0, -13.5), Vector3(0.0, 0.0, 13.5)]
+const ARENA_RADIUS := 4.6
+
 var player: CharacterBody3D
+var boss: MagmaOni
+var combat_vfx: CombatVfx
+var atmosphere: AtmosphereController
 var lantern_lights: Array[OmniLight3D] = []
 var lantern_base_energies: Array[float] = []
 var time_acc: float = 0.0
@@ -16,6 +26,8 @@ var is_batch1_capture_mode: bool = false
 var is_batch2_capture_mode: bool = false
 var is_batch3_capture_mode: bool = false
 var is_showcase_capture_mode: bool = false
+var is_opus5_capture_mode: bool = false
+var opus5_shot_filter: int = 0
 var capture_char_id: String = ""
 
 func _ready() -> void:
@@ -36,6 +48,10 @@ func _ready() -> void:
 			is_batch3_capture_mode = true
 		elif arg == "--capture-showcase":
 			is_showcase_capture_mode = true
+		elif arg == "--capture-opus5-upgrade":
+			is_opus5_capture_mode = true
+		elif arg.begins_with("--opus5-shot="):
+			opus5_shot_filter = int(arg.substr("--opus5-shot=".length()))
 		elif arg.begins_with("--capture-char="):
 			capture_char_id = arg.substr("--capture-char=".length())
 
@@ -50,6 +66,7 @@ func _ready() -> void:
 	_build_wind_grass()
 	_build_clouds_and_particles()
 	_spawn_player()
+	_setup_combat_systems()
 
 	if is_capture_mode:
 		call_deferred("_run_capture_sequence")
@@ -67,6 +84,8 @@ func _ready() -> void:
 		call_deferred("_run_batch2_fast_capture", ["shinra", "acnologia", "itachi", "escanor"])
 	elif is_showcase_capture_mode:
 		call_deferred("_run_showcase_capture")
+	elif is_opus5_capture_mode:
+		call_deferred("_run_opus5_upgrade_capture")
 	elif capture_char_id != "":
 		call_deferred("_run_roster_capture_sequence", [capture_char_id])
 
@@ -194,6 +213,12 @@ func _build_terrain() -> void:
 				st.set_color(cols[id])
 				st.set_uv(uvs[id])
 				st.add_vertex(verts[id])
+
+	var heights := PackedFloat32Array()
+	heights.resize(verts.size())
+	for i in range(verts.size()):
+		heights[i] = verts[i].y
+	TerrainMath.register_surface(heights, grid)
 
 	st.generate_tangents()
 	var mesh := st.commit()
@@ -948,6 +973,85 @@ func _spawn_player() -> void:
 	add_child(player)
 	player.camera.current = true
 
+# --- Boss fight & atmosphere ------------------------------------------------
+
+func _setup_combat_systems() -> void:
+	combat_vfx = CombatVfx.new()
+	combat_vfx.name = "CombatVfx"
+	add_child(combat_vfx)
+
+	var arenas: Array[Vector3] = []
+	for arena in ARENAS:
+		arenas.append(_arena_center(arena))
+	atmosphere = AtmosphereController.new()
+	atmosphere.name = "Atmosphere"
+	add_child(atmosphere)
+	atmosphere.setup(
+		(get_node("WorldEnvironment") as WorldEnvironment).environment,
+		get_node("GoldenHourSun") as DirectionalLight3D,
+		(get_node("ValleyCloud_0") as MeshInstance3D).material_override as ShaderMaterial,
+		get_node("DriftingMapleLeaves") as GPUParticles3D,
+		arenas)
+	atmosphere.follow_target = player
+
+	var pc := player as PlayerController
+	pc.combat_vfx = combat_vfx
+	pc.boss_toggle_requested.connect(toggle_boss)
+	pc.ambiance_toggle_requested.connect(atmosphere.toggle)
+	atmosphere.preset_changed.connect(pc.set_ambiance_highlight)
+
+func _arena_center(arena: Vector3) -> Vector3:
+	var x := TerrainMath.get_path_center_x(arena.z)
+	return Vector3(x, TerrainMath.get_surface_height(x, arena.z), arena.z)
+
+func has_active_boss() -> bool:
+	return is_instance_valid(boss) and not boss.is_queued_for_deletion()
+
+## [B]: summons the guardian, banishes it while it is alive, or raises it again after a defeat.
+func toggle_boss() -> void:
+	if not has_active_boss():
+		summon_boss()
+	elif boss.is_fighting():
+		boss.banish()
+
+func summon_boss() -> MagmaOni:
+	var nearest := _arena_center(ARENAS[0])
+	for arena in ARENAS:
+		var center := _arena_center(arena)
+		if center.distance_to(player.global_position) < nearest.distance_to(player.global_position):
+			nearest = center
+	var fighter := _create_boss(nearest)
+	# Rise on the far side of the arena so the emergence never overlaps the player
+	var toward_player := player.global_position - nearest
+	toward_player.y = 0.0
+	var facing := toward_player.normalized() if toward_player.length_squared() > 0.25 else Vector3.BACK
+	var spawn := nearest
+	if toward_player.length() < 5.0:
+		spawn = nearest - facing * 3.5
+	fighter.summon(spawn, facing)
+	return fighter
+
+func _create_boss(center: Vector3) -> MagmaOni:
+	if has_active_boss():
+		boss.queue_free()
+	boss = MagmaOni.new()
+	boss.name = "MagmaOni"
+	boss.vfx = combat_vfx
+	boss.target = player as PlayerController
+	boss.arena_center = center
+	boss.arena_radius = ARENA_RADIUS
+	boss.tree_exited.connect(_on_boss_gone.bind(boss))
+	add_child(boss)
+	(player as PlayerController).bind_boss(boss)
+	return boss
+
+func _on_boss_gone(gone: MagmaOni) -> void:
+	# A guardian replaced by a fresh summon must not unbind its successor
+	if boss == gone:
+		boss = null
+		if is_inside_tree():
+			(player as PlayerController).release_boss()
+
 func _run_capture_sequence() -> void:
 	var capture_cam := Camera3D.new()
 	capture_cam.name = "CaptureCamera"
@@ -1328,3 +1432,144 @@ func _run_showcase_capture() -> void:
 	print("SHOWCASE 5 err=", err5, " copy_err=", err5b)
 
 	get_tree().quit()
+
+# --- Opus 5 upgrade showcase --------------------------------------------------
+
+const OPUS5_DIR := "res://captures/opus5_upgrade"
+
+## Feet height for a posed hero, including the lip of the decorative stone steps.
+func _stand_height(x: float, z: float) -> float:
+	var on_steps := absf(x - TerrainMath.get_path_center_x(z)) < 2.1 and z > -17.5 and z < 13.5
+	return TerrainMath.get_surface_height(x, z) + (0.06 if on_steps else 0.0)
+
+func _pose_hero(hero_id: String, pos: Vector2, look_target: Vector3, clip: String, clip_time: float) -> void:
+	var pc := player as PlayerController
+	pc.switch_hero(hero_id)
+	pc.global_position = Vector3(pos.x, _stand_height(pos.x, pos.y), pos.y)
+	var to_target := look_target - pc.global_position
+	pc.set_pose_for_capture(clip, clip_time, atan2(-to_target.x, -to_target.z))
+
+func _pose_boss(pos: Vector2, facing: Vector3, held_state: MagmaOni.State, state_t: float) -> void:
+	if not has_active_boss():
+		_create_boss(_arena_center(ARENAS[0]))
+	boss.place(Vector3(pos.x, 0.0, pos.y), facing)
+	boss.hold_pose(held_state, state_t)
+
+func _hold_all(effects: Array[CombatVfx.Fx], progress: float) -> void:
+	for fx in effects:
+		if fx != null:
+			fx.hold = progress
+
+## Software-friendly warm-up: heavy vegetation is hidden while particles, fog and shaders settle,
+## then the complete scene is rendered for the frames that matter. `burst` fires short-lived
+## one-shot particles just before the final frames.
+func _settle_and_save(file_name: String, warmup_frames: int, burst: Callable = Callable()) -> void:
+	var hidden: Array[Node3D] = []
+	for child in get_children():
+		var n := child as Node3D
+		if n != null and n.visible and (n.name.begins_with("FernCluster") or n.name in [&"ForestTrees", &"WindSweptGrass", &"MossyRocks"]):
+			n.visible = false
+			hidden.append(n)
+	for _f in range(warmup_frames):
+		await get_tree().process_frame
+	for n in hidden:
+		n.visible = true
+	if burst.is_valid():
+		burst.call()
+	for _f in range(3):
+		await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var err := img.save_png(OPUS5_DIR + "/" + file_name)
+	print("OPUS5 CAPTURE: ", file_name, " err=", err, " size=", img.get_width(), "x", img.get_height())
+
+## Frames a shot from path-relative coordinates: (x offset, height above ground, z).
+func _aim_capture_camera(cam: Camera3D, from: Vector3, to: Vector3, fov: float, roll_deg: float = 0.0) -> void:
+	var eye := Vector3(from.x, TerrainMath.get_surface_height(from.x, from.z) + from.y, from.z)
+	var aim := Vector3(to.x, TerrainMath.get_surface_height(to.x, to.z) + to.y, to.z)
+	cam.fov = fov
+	cam.look_at_from_position(eye, aim, Vector3.UP)
+	cam.rotate_object_local(Vector3.FORWARD, deg_to_rad(roll_deg))
+
+func _stage_vitals(boss_hp: float, boss_trail: float, posture: float, hero_hp: float, hero_trail: float, hero_stamina: float) -> void:
+	var pc := player as PlayerController
+	boss.hp = MagmaOni.MAX_HP * boss_hp
+	boss.stagger = MagmaOni.MAX_STAGGER * posture
+	pc.hp = PlayerController.MAX_HP * hero_hp
+	pc.stamina = PlayerController.MAX_STAMINA * hero_stamina
+	await get_tree().process_frame
+	pc.combat_hud.settle_for_capture(boss_trail, hero_trail)
+
+func _run_opus5_upgrade_capture() -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OPUS5_DIR))
+	var pc := player as PlayerController
+	var cam := Camera3D.new()
+	cam.name = "Opus5CaptureCamera"
+	cam.near = 0.08
+	cam.far = 420.0
+	add_child(cam)
+	cam.current = true
+	pc.set_hud_visible(true)
+	pc.set_combat_bar_visible(true)
+	await get_tree().physics_frame
+
+	var shots: Array[Callable] = [_shot_volcanic_clash, _shot_slam_impact, _shot_dusk_duel, _shot_oni_closeup, _shot_roster_check]
+	for i in range(shots.size()):
+		if opus5_shot_filter == 0 or opus5_shot_filter == i + 1:
+			combat_vfx.clear_all()
+			await shots[i].call(cam)
+	get_tree().quit()
+
+func _shot_volcanic_clash(cam: Camera3D) -> void:
+	atmosphere.set_volcanic(true, true)
+	_pose_boss(Vector2(1.7, -14.4), Vector3(-0.55, 0.0, 1.0), MagmaOni.State.TELEGRAPH_SWEEP, 0.92)
+	_pose_hero("ronin", Vector2(-1.3, -11.0), boss.global_position, "Attack", 0.45)
+	await _stage_vitals(0.68, 0.79, 0.55, 0.74, 0.86, 0.58)
+	_aim_capture_camera(cam, Vector3(0.1, 2.5, -6.2), Vector3(0.1, 1.75, -13.0), 50.0, 2.0)
+	_hold_all((player as PlayerController).spawn_weapon_trail("heavy"), 0.34)
+	var contact := boss.global_position.lerp(player.global_position, 0.42) + Vector3.UP * 1.7
+	await _settle_and_save("01_volcanic_boss_clash.png", 12, func() -> void:
+		combat_vfx.spawn_hit(contact, Vector3(0.5, 0.5, 0.6), combat_vfx.hero_color("ronin"), 1.4))
+
+func _shot_slam_impact(cam: Camera3D) -> void:
+	atmosphere.set_volcanic(true, true)
+	_pose_boss(Vector2(0.4, -15.4), Vector3(-0.2, 0.0, 1.0), MagmaOni.State.ATTACK_SLAM, 0.42)
+	_pose_hero("sasuke", Vector2(-3.4, -10.2), boss.global_position, "Jump", 0.75)
+	player.global_position.y += 0.9
+	await _stage_vitals(0.41, 0.46, 0.30, 0.52, 0.71, 0.36)
+	_aim_capture_camera(cam, Vector3(1.4, 2.9, -4.6), Vector3(-0.3, 1.2, -13.4), 54.0, -2.5)
+	await _settle_and_save("02_boss_slam_impact.png", 12, func() -> void:
+		_hold_all(boss.spawn_slam_fx(boss.slam_point()), 0.44))
+
+func _shot_dusk_duel(cam: Camera3D) -> void:
+	atmosphere.set_volcanic(false, true)
+	_pose_boss(Vector2(1.6, -15.0), Vector3(-0.6, 0.0, 1.0), MagmaOni.State.IDLE_MENACE, 0.3)
+	_pose_hero("escanor", Vector2(-1.7, -11.0), boss.global_position, "Idle", 1.0)
+	await _stage_vitals(1.0, 1.0, 0.0, 1.0, 1.0, 1.0)
+	_aim_capture_camera(cam, Vector3(0.85, 1.85, -7.4), Vector3(0.15, 2.0, -13.8), 48.0)
+	await _settle_and_save("03_dusk_escanor_vs_boss.png", 12)
+
+func _shot_oni_closeup(cam: Camera3D) -> void:
+	atmosphere.set_volcanic(true, true)
+	_pose_boss(Vector2(0.4, -14.6), Vector3(0.0, 0.0, 1.0), MagmaOni.State.IDLE_MENACE, 0.3)
+	player.visible = false
+	_pose_hero("ronin", Vector2(0.0, -4.0), boss.global_position, "Idle", 1.0)
+	(player as PlayerController).set_hud_visible(false)
+	(player as PlayerController).set_combat_bar_visible(false)
+	_aim_capture_camera(cam, Vector3(-2.7, 2.1, -10.2), Vector3(0.45, 3.0, -14.6), 44.0)
+	await _settle_and_save("04_magma_oni_closeup.png", 14, func() -> void:
+		combat_vfx.spawn_embers(boss.global_position + Vector3.UP * 0.6, 70, 1.8, 3.4, 1.6))
+	player.visible = true
+	(player as PlayerController).set_hud_visible(true)
+	(player as PlayerController).set_combat_bar_visible(true)
+
+func _shot_roster_check(cam: Camera3D) -> void:
+	atmosphere.set_volcanic(false, true)
+	var pc := player as PlayerController
+	_pose_boss(Vector2(1.7, -14.8), Vector3(-0.3, 0.0, 1.0), MagmaOni.State.IDLE_MENACE, 0.3)
+	_pose_hero("naruto", Vector2(-0.6, -10.4), cam.global_position, "Idle", 0.8)
+	await _stage_vitals(0.86, 0.92, 0.2, 0.92, 0.96, 0.80)
+	_aim_capture_camera(cam, Vector3(-0.6, 1.8, -5.6), Vector3(-0.6, 1.8, -13.0), 54.0)
+	var to_cam := cam.global_position - pc.global_position
+	pc.set_pose_for_capture("Idle", 0.8, atan2(-to_cam.x, -to_cam.z))
+	pc.set_selector_open(true)
+	await _settle_and_save("05_hero_roster_check.png", 12)
