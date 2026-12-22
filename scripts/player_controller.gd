@@ -1,6 +1,13 @@
 class_name PlayerController
 extends CharacterBody3D
 
+signal boss_toggle_requested
+signal ambiance_toggle_requested
+
+const CombatHud := preload("res://scripts/combat_hud.gd")
+const CombatVfx := preload("res://scripts/combat_vfx.gd")
+const MagmaOni := preload("res://scripts/magma_oni_boss.gd")
+
 const HERO_MODELS := {
 	"ronin": "res://assets/models/hero/ronin_hero_animated.glb",
 	"naruto": "res://assets/models/hero/naruto_hero_animated.glb",
@@ -36,6 +43,32 @@ const HERO_LABELS := {
 const HERO_ORDER := ["ronin", "naruto", "luffy", "sasuke", "meliodas", "shanks", "natsu", "kaito", "erza", "diane", "shinra", "acnologia", "itachi", "escanor"]
 const COMBO_CLIPS := ["Attack", "Kick", "Attack"]
 const COMBO_SEGMENT_TIME := 0.72
+
+const MAX_HP := 100.0
+const MAX_STAMINA := 100.0
+const DODGE_COST := 22.0
+const DODGE_IFRAMES := 0.38
+const GUARD_DRAIN := 6.0
+const GUARD_HIT_COST := 16.0
+const GUARD_REDUCTION := 0.75
+const SPRINT_DRAIN := 4.0
+const SPRINT_DRAIN_COMBAT := 10.0
+const STAMINA_REGEN := 27.0
+const STRIKE_GATE := 0.45
+const STRIKE_REACH := 3.1
+const REVIVE_TIME := 2.6
+## Damage, posture damage and weight (hit-stop, shake, sparks) of every strike
+const STRIKES := {
+	"punch": {"damage": 34.0, "stagger": 9.0, "weight": 0.7},
+	"kick": {"damage": 40.0, "stagger": 12.0, "weight": 0.9},
+	"combo_1": {"damage": 28.0, "stagger": 8.0, "weight": 0.6},
+	"combo_2": {"damage": 34.0, "stagger": 10.0, "weight": 0.8},
+	"combo_3": {"damage": 62.0, "stagger": 22.0, "weight": 1.4},
+}
+
+const CAM_LENGTH := 4.2
+const CAM_FOV := 56.0
+const CAM_SHOULDER := 0.40
 
 @export var default_hero: String = "naruto"
 @export var walk_speed: float = 4.8
@@ -89,6 +122,34 @@ var camera_punch_strength: float = 0.0
 var dodge_lean_timer: float = 0.0
 var vfx_time: float = 0.0
 var active_vfx: Array = []
+
+# Owned by the world, shared with the player
+var boss: MagmaOni
+var combat_vfx: CombatVfx
+var combat_hud: CombatHud
+
+var hp: float = MAX_HP
+var stamina: float = MAX_STAMINA
+var exhausted: bool = false
+var downed: bool = false
+
+var _stamina_pause: float = 0.0
+var _hurt_pause: float = 0.0
+var _iframes: float = 0.0
+var _strike_gate: float = 0.0
+var _down_timer: float = 0.0
+var _hit_stop_token: int = 0
+var _in_hit_stop: bool = false
+var _slow_motion_token: int = 0
+var _slow_motion_scale: float = 1.0
+var _shake: float = 0.0
+var _shake_dir: Vector2 = Vector2.ZERO
+var _shake_clock: float = 0.0
+var _cam_roll: float = 0.0
+var _roll_kick: float = 0.0
+var _combat_cam_weight: float = 0.0
+var _cam_pullback: float = 0.0
+var _manual_look_timer: float = 0.0
 
 func _ready() -> void:
 	floor_max_angle = deg_to_rad(50.0)
@@ -292,8 +353,10 @@ func do_kick() -> void:
 	_start_strike("Kick", 1.35, 0.38, "kick", 3.6, 0.14)
 
 func _start_strike(clip_name: String, speed: float, vfx_delay: float, vfx_kind: String, impulse: float, punch_strength: float) -> void:
-	if combo_active or anim_player == null or not anim_player.has_animation(clip_name):
+	if combo_active or downed or _strike_gate > 0.0 or anim_player == null or not anim_player.has_animation(clip_name):
 		return
+	_strike_gate = STRIKE_GATE
+	_face_boss()
 	anim_player.play(clip_name, 0.10, speed)
 	var anim := anim_player.get_animation(clip_name)
 	action_anim = clip_name
@@ -301,12 +364,13 @@ func _start_strike(clip_name: String, speed: float, vfx_delay: float, vfx_kind: 
 	current_anim = clip_name
 	_apply_forward_impulse(impulse)
 	_camera_punch(punch_strength)
-	await get_tree().create_timer(vfx_delay, true, false, true).timeout
-	if current_anim == clip_name:
+	await get_tree().create_timer(vfx_delay).timeout
+	if current_anim == clip_name and not combo_active and not downed:
 		_spawn_strike_vfx(vfx_kind)
+		_try_hit_boss(vfx_kind)
 
 func start_combo() -> void:
-	if combo_active:
+	if combo_active or downed:
 		return
 	combo_active = true
 	combo_step = 0
@@ -318,6 +382,7 @@ func _play_combo_step() -> void:
 		return
 	var clip: String = COMBO_CLIPS[combo_step]
 	var speed := 1.35 if combo_step < 2 else 1.1
+	_face_boss()
 	if anim_player != null and anim_player.has_animation(clip):
 		anim_player.play(clip, 0.10, speed)
 		current_anim = clip
@@ -329,19 +394,42 @@ func _play_combo_step() -> void:
 	_schedule_combo_vfx(vfx_kind, 0.30 + float(combo_step) * 0.05, combo_step)
 
 func _schedule_combo_vfx(kind: String, delay: float, step: int) -> void:
-	await get_tree().create_timer(delay, true, false, true).timeout
+	await get_tree().create_timer(delay).timeout
 	if combo_active and combo_step == step:
 		_spawn_strike_vfx(kind)
-		if step == COMBO_CLIPS.size() - 1:
-			_apply_hit_stop()
+		var landed := _try_hit_boss("combo_%d" % (step + 1))
+		if step == COMBO_CLIPS.size() - 1 and not landed:
+			request_hit_stop(0.04)
 
-func _apply_hit_stop() -> void:
-	Engine.time_scale = 0.05
-	await get_tree().create_timer(0.04, true, false, true).timeout
-	Engine.time_scale = 0.35 if slowmo_active else 1.0
+## Brief freeze-frame. Overlapping requests extend each other instead of fighting over time_scale.
+func request_hit_stop(duration: float, frozen_scale: float = 0.05) -> void:
+	_hit_stop_token += 1
+	var token := _hit_stop_token
+	_in_hit_stop = true
+	Engine.time_scale = frozen_scale
+	await get_tree().create_timer(duration, true, false, true).timeout
+	if token == _hit_stop_token:
+		_in_hit_stop = false
+		_restore_time_scale()
+
+func request_slow_motion(duration: float, slow_scale: float) -> void:
+	_slow_motion_token += 1
+	var token := _slow_motion_token
+	_slow_motion_scale = slow_scale
+	_restore_time_scale()
+	await get_tree().create_timer(duration, true, false, true).timeout
+	if token == _slow_motion_token:
+		_slow_motion_scale = 1.0
+		_restore_time_scale()
+
+func _restore_time_scale() -> void:
+	if not _in_hit_stop:
+		Engine.time_scale = minf(_slow_motion_scale, 0.35 if slowmo_active else 1.0)
 
 func do_dodge() -> void:
-	if visual_root == null or combo_active:
+	if visual_root == null or combo_active or downed:
+		return
+	if not _spend_stamina(DODGE_COST):
 		return
 	var input_vec := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var basis_yaw := Basis(Vector3.UP, cam_yaw)
@@ -352,9 +440,15 @@ func do_dodge() -> void:
 	dash_dir = dash_dir.normalized()
 	strike_impulse = dash_dir * 8.5
 	dodge_lean_timer = 0.22
+	_iframes = maxf(_iframes, DODGE_IFRAMES)
+	_roll_kick = clampf(-dash_dir.dot(basis_yaw.x), -1.0, 1.0) * 0.045
 	_spawn_dust_puff(visual_root.global_position + Vector3(0.0, 0.05, 0.0))
 
 func toggle_guard() -> void:
+	if not guard_active and (downed or exhausted):
+		if combat_hud != null:
+			combat_hud.warn_stamina()
+		return
 	guard_active = not guard_active
 	if guard_shield != null:
 		guard_shield.visible = guard_active
@@ -362,7 +456,7 @@ func toggle_guard() -> void:
 
 func toggle_slowmo() -> void:
 	slowmo_active = not slowmo_active
-	Engine.time_scale = 0.35 if slowmo_active else 1.0
+	_restore_time_scale()
 	_style_combat_button(combat_buttons.get("slowmo"), slowmo_active)
 	if slowmo_badge != null:
 		slowmo_badge.visible = slowmo_active
@@ -397,10 +491,244 @@ func _camera_punch(strength: float) -> void:
 	camera_punch_timer = 0.14
 	camera_punch_strength = strength
 
+# --- Boss fight -------------------------------------------------------------
+
+func bind_boss(new_boss: MagmaOni) -> void:
+	boss = new_boss
+	boss.impact.connect(_on_boss_impact)
+	boss.defeated.connect(_on_boss_defeated)
+	if combat_hud != null:
+		combat_hud.show_boss(MagmaOni.DISPLAY_NAME, MagmaOni.ENRAGE_RATIO)
+	_style_combat_button(combat_buttons.get("boss"), true)
+	_update_hud_text()
+
+func release_boss() -> void:
+	boss = null
+	if combat_hud != null:
+		combat_hud.hide_boss()
+	_style_combat_button(combat_buttons.get("boss"), false)
+	_update_hud_text()
+
+func has_boss() -> bool:
+	return is_instance_valid(boss) and not boss.is_queued_for_deletion()
+
+func is_down() -> bool:
+	return downed
+
+func _on_boss_defeated() -> void:
+	hp = MAX_HP
+	if combat_hud != null:
+		combat_hud.show_banner("GARDIEN VAINCU", Color(1.0, 0.82, 0.46), 3.6)
+
+func _on_boss_impact(world_pos: Vector3, strength: float) -> void:
+	var offset := world_pos - global_position
+	var falloff := 1.0 - 0.75 * smoothstep(4.0, 18.0, offset.length())
+	var side := Basis(Vector3.UP, cam_yaw).x.dot(offset.normalized())
+	add_shake(strength * falloff, Vector2(side * 0.5, -1.0))
+
+func _face_boss() -> void:
+	if not has_boss() or not boss.is_fighting():
+		return
+	var to_boss := boss.global_position - global_position
+	if Vector2(to_boss.x, to_boss.z).length() < 6.0:
+		visual_root.rotation.y = lerp_angle(visual_root.rotation.y, atan2(-to_boss.x, -to_boss.z), 0.85)
+
+## Resolves a strike against the boss. Returns true when it connects.
+func _try_hit_boss(strike_id: String) -> bool:
+	if not has_boss() or not boss.is_vulnerable():
+		return false
+	var to_boss := boss.global_position - global_position
+	to_boss.y = 0.0
+	var forward := -visual_root.global_transform.basis.z
+	forward.y = 0.0
+	if to_boss.length() > STRIKE_REACH or forward.normalized().dot(to_boss.normalized()) < 0.35:
+		return false
+	var strike: Dictionary = STRIKES[strike_id]
+	var weight: float = strike["weight"]
+	var direction := to_boss.normalized()
+	var dealt := boss.take_hit(strike["damage"], direction, strike["stagger"])
+	if dealt <= 0.0:
+		return false
+	var contact := boss.global_position - direction * 0.85
+	contact.y = global_position.y + 1.45 + weight * 0.2
+	if combat_vfx != null:
+		combat_vfx.spawn_hit(contact, -direction, combat_vfx.hero_color(current_hero_id), weight)
+		combat_vfx.spawn_text(contact + Vector3(randf_range(-0.4, 0.4), 0.55, 0.0), str(roundi(dealt)), Color(1.0, 0.90, 0.58), int(50.0 + weight * 26.0), 0.8)
+	add_shake(0.16 + weight * 0.22, Vector2(randf_range(-1.0, 1.0), 0.4))
+	if hp > 0.0 and boss.is_fighting():
+		request_hit_stop(0.036 + weight * 0.018)
+	return true
+
+## Boss attack reaching the player: i-frames evade it, guard absorbs most of it.
+func take_boss_hit(damage: float, source_pos: Vector3, weight: float) -> void:
+	if downed or capture_pose_locked:
+		return
+	var head := global_position + Vector3.UP * (get_hero_height(current_hero_id) + 0.35)
+	var chest := global_position + Vector3.UP * 1.1
+	var away := global_position - source_pos
+	away.y = 0.0
+	away = away.normalized() if away.length_squared() > 0.01 else visual_root.global_transform.basis.z
+
+	if _iframes > 0.0:
+		if dodge_lean_timer > 0.0 or stamina < MAX_STAMINA:
+			stamina = minf(MAX_STAMINA, stamina + 10.0)
+		if combat_vfx != null:
+			var cyan := Color(0.42, 0.92, 1.0)
+			combat_vfx.spawn_text(head, "ESQUIVE !", cyan, 74, 0.95)
+			combat_vfx.spawn_flare(chest, cyan, 1.5, 0.24)
+			combat_vfx.spawn_light(chest, cyan, 7.0, 5.0, 0.2)
+		if combat_hud != null:
+			combat_hud.flash_damage(0.28, Color(0.20, 0.72, 0.95))
+		request_slow_motion(0.22, 0.45)
+		return
+
+	_hurt_pause = 4.0
+	if guard_active:
+		hp = maxf(1.0, hp - damage * (1.0 - GUARD_REDUCTION))
+		stamina = maxf(0.0, stamina - GUARD_HIT_COST * weight)
+		_stamina_pause = 0.8
+		strike_impulse = away * 2.6 * weight
+		if combat_vfx != null:
+			combat_vfx.spawn_guard_burst(chest - away * 0.7, -away)
+			combat_vfx.spawn_text(head, "PARADE", Color(0.78, 0.94, 1.0), 58, 0.7)
+		add_shake(0.30 * weight, Vector2(0.0, 1.0))
+		request_hit_stop(0.05)
+		if stamina <= 0.0:
+			_break_guard(head)
+		return
+
+	hp = maxf(0.0, hp - damage)
+	strike_impulse = away * 6.5 * weight
+	combo_active = false
+	if combat_vfx != null:
+		combat_vfx.spawn_hit(chest, away, Color(1.0, 0.22, 0.08), weight * 0.8)
+	if combat_hud != null:
+		combat_hud.flash_damage(0.55 + 0.25 * weight)
+	add_shake(0.45 + 0.3 * weight, Vector2(Basis(Vector3.UP, cam_yaw).x.dot(away), 0.6))
+	request_hit_stop(0.06)
+	if hp <= 0.0:
+		_go_down()
+
+func _break_guard(text_pos: Vector3) -> void:
+	exhausted = true
+	if guard_active:
+		toggle_guard()
+	if combat_vfx != null:
+		combat_vfx.spawn_text(text_pos + Vector3.UP * 0.3, "GARDE BRISÉE", Color(1.0, 0.55, 0.20), 66, 1.0)
+
+func _go_down() -> void:
+	downed = true
+	_down_timer = REVIVE_TIME
+	action_anim = ""
+	action_timer = 0.0
+	if guard_active:
+		toggle_guard()
+	request_slow_motion(0.7, 0.35)
+	if combat_hud != null:
+		combat_hud.show_banner("VOUS ÊTES TOMBÉ", Color(0.95, 0.22, 0.14), REVIVE_TIME)
+
+func _revive() -> void:
+	downed = false
+	hp = MAX_HP
+	stamina = MAX_STAMINA
+	exhausted = false
+	_iframes = 1.5
+	if combat_vfx != null:
+		combat_vfx.spawn_embers(global_position + Vector3.UP * 0.8, 60, 0.5, 3.0, 1.4)
+
+func _spend_stamina(cost: float) -> bool:
+	if exhausted or stamina < cost:
+		if combat_hud != null:
+			combat_hud.warn_stamina()
+		return false
+	stamina -= cost
+	_stamina_pause = 0.6
+	return true
+
+func _update_vitals(delta: float, sprinting: bool) -> void:
+	_iframes = maxf(0.0, _iframes - delta)
+	_strike_gate = maxf(0.0, _strike_gate - delta)
+	_hurt_pause = maxf(0.0, _hurt_pause - delta)
+	_stamina_pause = maxf(0.0, _stamina_pause - delta)
+	if downed:
+		_down_timer -= delta
+		if _down_timer <= 0.0:
+			_revive()
+	if sprinting:
+		stamina -= (SPRINT_DRAIN_COMBAT if has_boss() else SPRINT_DRAIN) * delta
+		_stamina_pause = maxf(_stamina_pause, 0.35)
+	if guard_active:
+		stamina -= GUARD_DRAIN * delta
+	elif _stamina_pause <= 0.0:
+		stamina = minf(MAX_STAMINA, stamina + STAMINA_REGEN * delta)
+	if stamina <= 0.0:
+		stamina = 0.0
+		exhausted = true
+		if guard_active:
+			toggle_guard()
+	elif exhausted and stamina >= 25.0:
+		exhausted = false
+	if not has_boss() and _hurt_pause <= 0.0 and not downed:
+		hp = minf(MAX_HP, hp + 12.0 * delta)
+
+func _update_combat_hud() -> void:
+	if combat_hud == null:
+		return
+	combat_hud.set_vitals(hp, MAX_HP, stamina, MAX_STAMINA, exhausted)
+	if has_boss():
+		combat_hud.set_boss_state(boss.hp_ratio(), boss.stagger_ratio(), boss.state == MagmaOni.State.STAGGER, boss.enraged)
+
+# --- Combat camera ----------------------------------------------------------
+
+## Damped directional shake; `direction` is expressed in screen space.
+func add_shake(amount: float, direction: Vector2 = Vector2.UP) -> void:
+	if capture_pose_locked:
+		return
+	if amount >= _shake:
+		_shake_dir = direction.normalized()
+		_shake_clock = 0.0
+	_shake = clampf(maxf(_shake, amount) + minf(_shake, amount) * 0.35, 0.0, 1.5)
+
+## Softly frames the boss over the player's shoulder and widens during big attacks.
+func _update_combat_framing(delta: float) -> void:
+	if capture_pose_locked or spring_arm == null:
+		return
+	_manual_look_timer = maxf(0.0, _manual_look_timer - delta)
+	var framing := has_boss() and not boss.is_banishing and global_position.distance_to(boss.global_position) < 18.0
+	var ease_rate := clampf(2.4 * delta, 0.0, 1.0)
+	_combat_cam_weight = lerpf(_combat_cam_weight, 1.0 if framing else 0.0, ease_rate)
+	_cam_pullback = lerpf(_cam_pullback, boss.camera_pullback() if framing else 0.0, clampf(3.2 * delta, 0.0, 1.0))
+	if _combat_cam_weight < 0.001 and not framing:
+		_combat_cam_weight = 0.0
+	spring_arm.spring_length = lerpf(CAM_LENGTH, 5.7 + 1.7 * _cam_pullback, _combat_cam_weight)
+	spring_arm.position.x = lerpf(CAM_SHOULDER, 1.05, _combat_cam_weight)
+	camera.fov = lerpf(CAM_FOV, 61.0 + 4.0 * _cam_pullback, _combat_cam_weight)
+
+	if framing and not combat_camera_active and _manual_look_timer <= 0.0:
+		var to_boss := boss.focus_point() - pivot.global_position
+		var flat := Vector2(to_boss.x, to_boss.z).length()
+		if flat > 0.8:
+			var follow := clampf(2.2 * delta, 0.0, 1.0)
+			var wanted_pitch := clampf(atan2(to_boss.y, flat) * 0.35 - 0.12, -0.30, 0.10)
+			cam_yaw = lerp_angle(cam_yaw, atan2(-to_boss.x, -to_boss.z) - 0.07, follow)
+			cam_pitch = lerpf(cam_pitch, wanted_pitch, follow)
+
+	_roll_kick = lerpf(_roll_kick, 0.0, clampf(4.0 * delta, 0.0, 1.0))
+	var strafe := Basis(Vector3.UP, cam_yaw).x.dot(velocity)
+	var wanted_roll := -strafe * 0.0032 * _combat_cam_weight + _roll_kick
+	if combo_active:
+		wanted_roll += (0.016 if combo_step % 2 == 0 else -0.016) * (1.0 + float(combo_step) * 0.4)
+	if not is_on_floor():
+		wanted_roll += clampf(velocity.y, -5.0, 5.0) * 0.0022 * _combat_cam_weight
+	_cam_roll = lerpf(_cam_roll, wanted_roll, clampf(7.0 * delta, 0.0, 1.0))
+	_apply_camera_rotation()
+
 func set_pose_for_capture(clip_name: String, seek_time: float, model_yaw: float) -> void:
 	capture_pose_locked = true
 	combo_active = false
 	dodge_lean_timer = 0.0
+	_shake = 0.0
+	_cam_roll = 0.0
 	velocity = Vector3.ZERO
 	if visual_root != null:
 		visual_root.rotation.y = model_yaw
@@ -442,7 +770,32 @@ func spawn_showcase_vfx(kind: String, local_offset: Vector3) -> void:
 			_spawn_spark_streaks(world_pos, Color(1.0, 0.78, 0.32), 0.85)
 			_spawn_light_burst(world_pos, Color(1.0, 0.55, 0.15), 16.0)
 
+## Hero-coloured crescent trail matching each strike; the combo finisher draws a wide twin arc.
+func spawn_weapon_trail(kind: String) -> Array[CombatVfx.Fx]:
+	var trails: Array[CombatVfx.Fx] = []
+	if combat_vfx == null or visual_root == null:
+		return trails
+	var facing := Basis(Vector3.UP, visual_root.global_rotation.y)
+	# Tipping the cut toward the ground shows its full crescent to the camera behind the hero
+	var cut := facing * Basis(Vector3.RIGHT, deg_to_rad(-20.0))
+	var h := get_hero_height(current_hero_id)
+	var tint := combat_vfx.hero_color(current_hero_id)
+	var chest := global_position + Vector3.UP * h * 0.68 - facing.z * 0.25
+	match kind:
+		"kick":
+			trails.append(combat_vfx.spawn_slash(global_position + Vector3.UP * h * 0.52 - facing.z * 0.25, cut, tint, 1.65, 170.0, 0.62, -14.0, true))
+		"heavy":
+			trails.append(combat_vfx.spawn_slash(chest, cut, tint, 2.25, 200.0, 0.95, 34.0, false, 0.44, 3.2))
+			trails.append(combat_vfx.spawn_slash(chest, cut, tint, 2.05, 190.0, 0.80, -34.0, true, 0.44, 3.0))
+		_:
+			trails.append(combat_vfx.spawn_slash(chest, cut, tint, 1.70, 165.0, 0.68, 24.0))
+	trails.append(combat_vfx.spawn_light(chest - facing.z * 0.9, tint, 6.0 if kind == "heavy" else 3.5, 5.0, 0.2))
+	return trails
+
 func _spawn_strike_vfx(kind: String) -> void:
+	if combat_vfx != null:
+		spawn_weapon_trail(kind)
+		return
 	var offset := Vector3(0.0, 1.0, -0.65) if kind == "kick" else Vector3(0.35, 1.45, -0.5)
 	spawn_showcase_vfx(kind, offset)
 
@@ -652,19 +1005,33 @@ func _update_guard_shield(delta: float) -> void:
 func _update_camera_punch(delta: float) -> void:
 	if camera == null:
 		return
+	var offset := Vector2.ZERO
 	if camera_punch_timer > 0.0:
 		camera_punch_timer = maxf(0.0, camera_punch_timer - delta)
 		var t := camera_punch_timer / 0.14
-		camera.v_offset = -0.035 * camera_punch_strength * t
-		camera.h_offset = sin(camera_punch_timer * 50.0) * 0.015 * camera_punch_strength * t
-	elif camera.v_offset != 0.0 or camera.h_offset != 0.0:
-		camera.v_offset = 0.0
-		camera.h_offset = 0.0
+		offset.y = -0.035 * camera_punch_strength * t
+		offset.x = sin(camera_punch_timer * 50.0) * 0.015 * camera_punch_strength * t
+	if _shake > 0.002:
+		# Shake keeps running at full speed through hit-stop
+		var real := minf(delta / maxf(Engine.time_scale, 0.01), 0.05)
+		_shake_clock += real
+		_shake *= exp(-5.2 * real)
+		var side := Vector2(-_shake_dir.y, _shake_dir.x)
+		offset += (_shake_dir * cos(_shake_clock * 46.0) + side * sin(_shake_clock * 71.0) * 0.35) * _shake * 0.16
+	else:
+		_shake = 0.0
+	camera.h_offset = offset.x
+	camera.v_offset = offset.y
+	if combat_camera != null:
+		combat_camera.h_offset = offset.x * 0.35
+		combat_camera.v_offset = offset.y * 0.35
 
 func _update_dodge_lean(delta: float) -> void:
 	if visual_root == null:
 		return
-	if dodge_lean_timer > 0.0:
+	if downed:
+		visual_root.rotation.x = lerpf(visual_root.rotation.x, 1.42, clampf(7.0 * delta, 0.0, 1.0))
+	elif dodge_lean_timer > 0.0:
 		dodge_lean_timer = maxf(0.0, dodge_lean_timer - delta)
 		var t := dodge_lean_timer / 0.22
 		visual_root.rotation.x = -0.12 * t
@@ -680,14 +1047,14 @@ func _build_camera_rig() -> void:
 	add_child(pivot)
 
 	spring_arm = SpringArm3D.new()
-	spring_arm.spring_length = 4.2
+	spring_arm.spring_length = CAM_LENGTH
 	spring_arm.margin = 0.35
-	spring_arm.position = Vector3(0.40, 0.20, 0.0)
+	spring_arm.position = Vector3(CAM_SHOULDER, 0.20, 0.0)
 	pivot.add_child(spring_arm)
 
 	camera = Camera3D.new()
 	camera.name = "PlayerCamera"
-	camera.fov = 56.0
+	camera.fov = CAM_FOV
 	camera.near = 0.1
 	camera.far = 400.0
 	spring_arm.add_child(camera)
@@ -705,6 +1072,10 @@ func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	layer.name = "HUDLayer"
 	add_child(layer)
+
+	combat_hud = CombatHud.new()
+	combat_hud.name = "CombatHud"
+	layer.add_child(combat_hud)
 
 	hud_panel = PanelContainer.new()
 	hud_panel.position = Vector2(18, 18)
@@ -831,8 +1202,9 @@ func _build_combat_bar(layer: CanvasLayer) -> void:
 	combat_bar = PanelContainer.new()
 	combat_bar.name = "CombatBar"
 	combat_bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	combat_bar.offset_left = -400
-	combat_bar.offset_right = 400
+	# Leaves the bottom-left corner to the player vitals
+	combat_bar.offset_left = -340
+	combat_bar.offset_right = 622
 	combat_bar.offset_top = -96
 	combat_bar.offset_bottom = -16
 	var sb := StyleBoxFlat.new()
@@ -841,15 +1213,15 @@ func _build_combat_bar(layer: CanvasLayer) -> void:
 	sb.corner_radius_top_right = 10
 	sb.corner_radius_bottom_left = 10
 	sb.corner_radius_bottom_right = 10
-	sb.content_margin_left = 12
-	sb.content_margin_right = 12
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
 	sb.content_margin_top = 8
 	sb.content_margin_bottom = 8
 	combat_bar.add_theme_stylebox_override("panel", sb)
 	layer.add_child(combat_bar)
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", 6)
 	combat_bar.add_child(row)
 
 	var actions := [
@@ -861,11 +1233,16 @@ func _build_combat_bar(layer: CanvasLayer) -> void:
 		{"key": "victory", "label": "Victoire [V]", "fn": Callable(self, "do_victory")},
 		{"key": "slowmo", "label": "Ralenti 0.35x [T]", "fn": Callable(self, "toggle_slowmo")},
 		{"key": "cam", "label": "Caméra Combat [M]", "fn": Callable(self, "toggle_combat_camera")},
+		{"key": "boss", "label": "Boss [B]", "fn": Callable(self, "request_boss_toggle")},
+		{"key": "ambiance", "label": "Ambiance [L]", "fn": Callable(self, "request_ambiance_toggle")},
 	]
 	for a in actions:
 		var btn := Button.new()
 		btn.text = a["label"]
 		btn.custom_minimum_size = Vector2(0, 54)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		# Space and Enter must never re-trigger the last clicked action
+		btn.focus_mode = Control.FOCUS_NONE
 		_style_combat_button(btn, false)
 		btn.pressed.connect(a["fn"])
 		row.add_child(btn)
@@ -873,7 +1250,7 @@ func _build_combat_bar(layer: CanvasLayer) -> void:
 
 	slowmo_badge = Label.new()
 	slowmo_badge.text = "RALENTI 0.35x"
-	slowmo_badge.position = Vector2(18, 92)
+	slowmo_badge.position = Vector2(20, 116)
 	slowmo_badge.add_theme_color_override("font_color", Color(0.6, 0.95, 1.0, 0.95))
 	slowmo_badge.add_theme_font_size_override("font_size", 13)
 	slowmo_badge.visible = false
@@ -893,8 +1270,8 @@ func _style_combat_button(btn: Button, active: bool) -> void:
 	sb.corner_radius_top_right = 6
 	sb.corner_radius_bottom_left = 6
 	sb.corner_radius_bottom_right = 6
-	sb.content_margin_left = 10
-	sb.content_margin_right = 10
+	sb.content_margin_left = 7
+	sb.content_margin_right = 7
 	sb.content_margin_top = 6
 	sb.content_margin_bottom = 6
 	btn.add_theme_stylebox_override("normal", sb)
@@ -909,11 +1286,28 @@ func _update_hud_text() -> void:
 	var hero_name: String = HERO_LABELS.get(current_hero_id, current_hero_id.capitalize())
 	var idx := HERO_ORDER.find(current_hero_id)
 	var total := HERO_ORDER.size()
+	if has_boss():
+		# Compact hints leave the top centre to the boss bar
+		hud_label.text = "%s (%d/%d) | Tab : Changer\nR : Esquive | G : Garde | H : HUD" % [hero_name, idx + 1, total]
+		hud_panel.reset_size.call_deferred()
+		return
 	hud_label.text = "Héros : %s (%d/%d) | Tab / Shift+Tab : Changer | C : Personnages\nWASD / Flèches : Marcher | Shift : Courir | Espace : Sauter | H : HUD" % [hero_name, idx + 1, total]
+	hud_panel.reset_size.call_deferred()
+
+func request_boss_toggle() -> void:
+	boss_toggle_requested.emit()
+
+func request_ambiance_toggle() -> void:
+	ambiance_toggle_requested.emit()
+
+func set_ambiance_highlight(active: bool) -> void:
+	_style_combat_button(combat_buttons.get("ambiance"), active)
 
 func set_hud_visible(v: bool) -> void:
 	if hud_panel != null:
 		hud_panel.visible = v
+	if combat_hud != null:
+		combat_hud.visible = v
 
 func set_selector_open(open: bool) -> void:
 	selector_open = open
@@ -994,18 +1388,23 @@ func _unhandled_input(event: InputEvent) -> void:
 			toggle_slowmo()
 		elif event.keycode == KEY_M:
 			toggle_combat_camera()
+		elif event.keycode == KEY_B:
+			request_boss_toggle()
+		elif event.keycode == KEY_L:
+			request_ambiance_toggle()
 	elif event.is_action_pressed("toggle_hud"):
 		if hud_panel != null:
-			hud_panel.visible = not hud_panel.visible
+			set_hud_visible(not hud_panel.visible)
 			set_combat_bar_visible(hud_panel.visible)
 	elif event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		_manual_look_timer = 1.4
 		cam_yaw -= event.relative.x * mouse_sensitivity
 		cam_pitch = clampf(cam_pitch - event.relative.y * mouse_sensitivity, -0.78, 0.45)
 		_apply_camera_rotation()
 
 func _apply_camera_rotation() -> void:
 	if pivot != null:
-		pivot.rotation = Vector3(cam_pitch, cam_yaw, 0.0)
+		pivot.rotation = Vector3(cam_pitch, cam_yaw, _cam_roll)
 
 func _process(delta: float) -> void:
 	vfx_time += delta
@@ -1013,6 +1412,8 @@ func _process(delta: float) -> void:
 	_update_camera_punch(delta)
 	_update_guard_shield(delta)
 	_update_dodge_lean(delta)
+	_update_combat_framing(delta)
+	_update_combat_hud()
 
 func _physics_process(delta: float) -> void:
 	if capture_pose_locked:
@@ -1021,23 +1422,26 @@ func _physics_process(delta: float) -> void:
 	# Keyboard camera orbit fallback (Q/X)
 	var cam_turn := Input.get_axis("cam_right", "cam_left")
 	if absf(cam_turn) > 0.01:
+		_manual_look_timer = 1.4
 		cam_yaw += cam_turn * 1.85 * delta
 		_apply_camera_rotation()
 
 	var jumped := false
 	if not is_on_floor():
 		velocity.y -= gravity * delta
-	elif Input.is_action_just_pressed("jump"):
+	elif Input.is_action_just_pressed("jump") and not downed:
 		velocity.y = jump_velocity
 		jumped = true
 		action_anim = ""
 		action_timer = 0.0
 
-	var input_vec := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	var input_vec := Vector2.ZERO if downed else Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var basis_yaw := Basis(Vector3.UP, cam_yaw)
 	var move_dir := (basis_yaw * Vector3(input_vec.x, 0.0, input_vec.y)).normalized()
-	var is_sprinting := Input.is_action_pressed("sprint")
+	var is_sprinting := Input.is_action_pressed("sprint") and not exhausted
 	var target_speed := sprint_speed if is_sprinting else walk_speed
+
+	_update_vitals(delta, is_sprinting and move_dir.length_squared() > 0.01)
 
 	# Slow movement slightly during melee attack
 	if action_timer > 0.0:

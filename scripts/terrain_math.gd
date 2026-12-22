@@ -7,6 +7,10 @@ const WATER_Y: float = 0.85
 const POND_CENTER: Vector2 = Vector2(21.5, -4.0)
 const POND_RADIUS: float = 12.5
 
+# Heights of the rendered terrain vertices (1 m grid), registered by sanctuary_world.gd
+static var _surface_heights: PackedFloat32Array = PackedFloat32Array()
+static var _surface_grid: int = 0
+
 static func get_path_center_x(z: float) -> float:
 	# Gentle winding sanctuary approach from z=44 to z=-28
 	var s := sin(z * 0.085) * 3.2 + sin(z * 0.042 + 0.6) * 1.4
@@ -104,6 +108,30 @@ static func get_height(x: float, z: float) -> float:
 	h += west_ridge + east_ridge + north_ridge + south_rim
 
 	return h
+
+static func register_surface(heights: PackedFloat32Array, grid: int) -> void:
+	_surface_heights = heights
+	_surface_grid = grid
+
+static func get_surface_height(x: float, z: float) -> float:
+	# Exact height of the triangulated terrain mesh (feet and ground VFX sit flush on it)
+	if _surface_grid <= 0:
+		return get_height(x, z)
+	var cells := float(_surface_grid)
+	var gx := clampf((x + HALF_SIZE) / WORLD_SIZE * cells, 0.0, cells - 0.001)
+	var gz := clampf((z + HALF_SIZE) / WORLD_SIZE * cells, 0.0, cells - 0.001)
+	var ix := int(gx)
+	var iz := int(gz)
+	var fx := gx - float(ix)
+	var fz := gz - float(iz)
+	var row := iz * (_surface_grid + 1) + ix
+	var h1 := _surface_heights[row + 1]
+	var h2 := _surface_heights[row + _surface_grid + 1]
+	if fx + fz <= 1.0:
+		var h0 := _surface_heights[row]
+		return h0 + (h1 - h0) * fx + (h2 - h0) * fz
+	var h3 := _surface_heights[row + _surface_grid + 2]
+	return h3 + (h2 - h3) * (1.0 - fx) + (h1 - h3) * (1.0 - fz)
 
 static func get_normal(x: float, z: float) -> Vector3:
 	var e := 0.35

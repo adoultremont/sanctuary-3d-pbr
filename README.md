@@ -69,3 +69,27 @@ godot --path .
 ```
 
 Ou ouvrir `project.godot` dans **Godot 4.4+ / 4.8** (moteur **Forward+** Vulkan/Metal) et lancer la scène principale (`res://scenes/main.tscn`, touche **F5**).
+
+---
+
+## Boss Fight — Magma Oni & ambiance Volcanic Eclipse
+
+Boss procédural **Magma Oni — Gardien du Sanctuaire** (~4.5 m, armure obsidienne + veines de magma animées en shader custom) avec IA à télégraphes lisibles (balayage large, slam au sol avec onde de choc, nova de braises), dégâts réels dans les deux sens (esquive `R` avec i-frames, garde `G` −75 %), posture/stagger et explosion de défaite (braises, onde de choc, rayons de lumière).
+
+- **Shaders/VFX** : traînées d'attaque en croissant (couleur par héros), gerbes d'étincelles GPU, flash lumineux local, hitstop, secousse caméra directionnelle — `boss_magma_oni`, `slash_trail`, `shockwave_ring`, `lava_fissure`, `eclipse_sky`, `light_shaft`, `energy_dome`, `impact_flare`, `ground_fx`, `damage_vignette`.
+- **Ambiance** : *Sanctuary Dusk* (golden hour) ↔ *Volcanic Eclipse* (ciel éclipsé, brouillard volumétrique sombre, braises/cendres, fissures de lave).
+- **Caméra combat dynamique** cadrant héros + boss, recul sur les attaques lourdes.
+- **HUD** : barre de vie boss ornée en haut au centre, PV/endurance joueur en bas à gauche.
+
+| Touche | Action |
+| :--- | :--- |
+| **B** / bouton **Boss [B]** | Invoquer / renvoyer le boss |
+| **L** / bouton **Ambiance [L]** | Sanctuary Dusk ↔ Volcanic Eclipse |
+
+Captures : `godot --path . -- --capture-opus5-upgrade`
+
+| Volcanic Eclipse — Ronin vs Oni | Slam au sol |
+| :---: | :---: |
+| ![](captures/opus5_upgrade/01_volcanic_boss_clash.png) | ![](captures/opus5_upgrade/02_boss_slam_impact.png) |
+| **Dusk — Escanor vs Oni** | **Gros plan Magma Oni** |
+| ![](captures/opus5_upgrade/03_dusk_escanor_vs_boss.png) | ![](captures/opus5_upgrade/04_magma_oni_closeup.png) |
